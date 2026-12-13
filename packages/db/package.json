@@ -1,0 +1,22 @@
+{
+  "name": "@zenv/db",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "db:generate": "node run-drizzle.mjs generate --config drizzle.config.ts",
+    "db:migrate": "node run-drizzle.mjs migrate --config drizzle.config.ts"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "dotenv": "^18.0.10",
+    "drizzle-orm": "^0.45.4"
+  },
+  "devDependencies": {
+    "drizzle-kit": "^0.31.11",
+    "pg": "^8.23.1"
+  }
+}

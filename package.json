@@ -1,0 +1,21 @@
+{
+  "name": "zenv-pilot",
+  "private": true,
+  "packageManager": "bun@1.4.5",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "turbo dev",
+    "build": "turbo build",
+    "lint": "turbo lint",
+    "typecheck": "turbo typecheck"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "bun-types": "^1.4.5",
+    "turbo": "^2.0.0",
+    "typescript": "^7.0.0"
+  }
+}

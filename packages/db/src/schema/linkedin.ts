@@ -1,0 +1,50 @@
+
+import {
+  pgTable,
+  uuid,
+  varchar,
+  boolean,
+  timestamp,
+  index,
+} from "drizzle-orm/pg-core";
+
+import { students } from "./auth";
+
+export const linkedinSubmissions = pgTable(
+  "linkedin_submissions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+
+    studentId: uuid("student_id")
+      .notNull()
+      .references(() => students.id, { onDelete: "cascade" }),
+
+    postUrl: varchar("post_url", { length: 1000 }).notNull(),
+
+    description: varchar("description", { length: 500 }),
+
+    consentGiven: boolean("consent_given").notNull(),
+
+    consentAt: timestamp("consent_at", {
+      withTimezone: true,
+    }).notNull(),
+
+    status: varchar("status", { length: 20 })
+      .default("pending")
+      .notNull(),
+
+    adminNote: varchar("admin_note", { length: 1000 }),
+
+    reviewedAt: timestamp("reviewed_at", {
+      withTimezone: true,
+    }),
+
+    createdAt: timestamp("created_at", {
+      withTimezone: true,
+    }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("linkedin_submissions_student_id_idx").on(table.studentId),
+    index("linkedin_submissions_status_idx").on(table.status),
+  ],
+);
