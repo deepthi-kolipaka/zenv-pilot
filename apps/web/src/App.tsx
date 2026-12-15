@@ -1,8 +1,10 @@
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useGoogleOAuth, type CredentialResponse } from "@react-oauth/google";
 import { AnimatePresence, motion } from "framer-motion";
 import "./App.css";
+
+const PROJECT_TITLE = "ZenCube Pilot – Referral and Testimonial Tracker";
 
 const activities = [
   {
@@ -310,6 +312,10 @@ const [profile, setProfile] = useState({
 const [profileLoading, setProfileLoading] = useState(false);
 const [profileSaving, setProfileSaving] = useState(false);
 const [profileError, setProfileError] = useState("");
+const [profilePhotoFile, setProfilePhotoFile] = useState<File | null>(null);
+const [profilePhotoPreview, setProfilePhotoPreview] = useState("");
+const [profilePhotoSaving, setProfilePhotoSaving] = useState(false);
+const [profilePhotoError, setProfilePhotoError] = useState("");
 const [profileStep, setProfileStep] = useState(0);
 const [profileOverview, setProfileOverview] = useState(false);
 const [referralDetails, setReferralDetails] = useState<ReferralDetails | null>(null);
@@ -333,6 +339,18 @@ const [ambassadorOrganizedEvents, setAmbassadorOrganizedEvents] = useState<boole
 const [ambassadorLinkedinUrl, setAmbassadorLinkedinUrl] = useState("");
 const [ambassadorAgreement, setAmbassadorAgreement] = useState(false);
 const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
+const profilePhotoInputRef = useRef<HTMLInputElement>(null);
+
+useEffect(() => {
+  if (!profilePhotoFile) {
+    setProfilePhotoPreview("");
+    return;
+  }
+
+  const previewUrl = URL.createObjectURL(profilePhotoFile);
+  setProfilePhotoPreview(previewUrl);
+  return () => URL.revokeObjectURL(previewUrl);
+}, [profilePhotoFile]);
 
   useEffect(() => {
     if (authScreen !== "otp" || otpExpiresAt === null) return;
@@ -730,6 +748,7 @@ const submitTestimonial = async (
 
       setAuthScreen("closed");
       setDashboardOpen(true);
+      void loadProfile();
       loadOverviewData();
     } catch (error) {
       setAuthError(
@@ -767,6 +786,7 @@ const submitTestimonial = async (
 
       setAuthScreen("closed");
       setDashboardOpen(true);
+      void loadProfile();
       loadOverviewData();
     } catch (error) {
       setAuthError(
@@ -844,7 +864,7 @@ setAuthScreen("profile");
       setAuthBusy(false);
     }
   };
-  const loadProfile = async () => {
+  async function loadProfile() {
     setProfileLoading(true);
     setProfileError("");
 
@@ -888,7 +908,7 @@ setAuthScreen("profile");
     } finally {
       setProfileLoading(false);
     }
-  };
+  }
 
   const loadReferrals = async () => {
     setReferralLoading(true);
@@ -1023,6 +1043,7 @@ setAuthScreen("profile");
       setAuthScreen("closed");
       setDashboardOpen(true);
       setActiveDashboardPage("Overview");
+      void loadProfile();
       loadOverviewData();
     } catch (error) {
       setProfileError(
@@ -1039,6 +1060,7 @@ setAuthScreen("profile");
     setAuthScreen("closed");
     setDashboardOpen(true);
     setActiveDashboardPage("Overview");
+    void loadProfile();
     loadOverviewData();
   };
 const saveProfile = async (event: FormEvent<HTMLFormElement>) => {
@@ -1116,6 +1138,107 @@ const editProfile = () => {
   setProfileOverview(false);
   setProfileError("");
 };
+
+const selectProfilePhoto = (event: ChangeEvent<HTMLInputElement>) => {
+  const file = event.currentTarget.files?.[0];
+  event.currentTarget.value = "";
+  if (!file) return;
+
+  const allowedTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
+  if (!allowedTypes.has(file.type.toLowerCase())) {
+    setProfilePhotoError("Choose a JPG, JPEG, PNG, or WebP image.");
+    return;
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    setProfilePhotoError("Your photo must be 5 MB or smaller.");
+    return;
+  }
+
+  setProfilePhotoError("");
+  setProfilePhotoFile(file);
+};
+
+const uploadProfilePhoto = async () => {
+  if (!profilePhotoFile) return;
+
+  setProfilePhotoSaving(true);
+  setProfilePhotoError("");
+  try {
+    const form = new FormData();
+    form.append("photo", profilePhotoFile);
+    const response = await fetch(`${API_BASE_URL}/api/profile/photo`, {
+      method: "POST",
+      credentials: "include",
+      body: form,
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error ?? "Could not upload your photo.");
+
+    setProfile((previous) => ({ ...previous, profileImageUrl: result.profileImageUrl ?? "" }));
+    setProfilePhotoFile(null);
+  } catch (error) {
+    setProfilePhotoError(error instanceof Error ? error.message : "Could not upload your photo.");
+  } finally {
+    setProfilePhotoSaving(false);
+  }
+};
+
+const removeProfilePhoto = async () => {
+  setProfilePhotoSaving(true);
+  setProfilePhotoError("");
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/profile/photo`, {
+      method: "DELETE",
+      credentials: "include",
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error ?? "Could not remove your photo.");
+
+    setProfile((previous) => ({ ...previous, profileImageUrl: "" }));
+    setProfilePhotoFile(null);
+  } catch (error) {
+    setProfilePhotoError(error instanceof Error ? error.message : "Could not remove your photo.");
+  } finally {
+    setProfilePhotoSaving(false);
+  }
+};
+
+const profilePhotoWidget = (
+  <article className="profile-photo-card">
+    <div className="profile-photo-control">
+      <div className="profile-avatar-wrap">
+        {profilePhotoPreview || profile.profileImageUrl ? (
+          <img className="profile-avatar" src={profilePhotoPreview || profile.profileImageUrl} alt={`${profile.name || "Student"} profile`} />
+        ) : (
+          <div className="profile-avatar profile-avatar-initials" aria-hidden="true">
+            {(profile.name || "S").trim().split(/\s+/).slice(0, 2).map((part) => part.charAt(0).toUpperCase()).join("")}
+          </div>
+        )}
+        {profilePhotoSaving && <span className="profile-photo-uploading" role="status"><span className="profile-photo-spinner" />Uploading</span>}
+        <button className="profile-photo-camera" type="button" onClick={() => profilePhotoInputRef.current?.click()} aria-label={profile.profileImageUrl ? "Change profile photo" : "Upload profile photo"} disabled={profilePhotoSaving}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h3l1.5-2h7L17 7h3v12H4z" /><circle cx="12" cy="13" r="3.5" /></svg>
+        </button>
+      </div>
+      <input ref={profilePhotoInputRef} className="profile-photo-input" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" onChange={selectProfilePhoto} />
+      <div className="profile-photo-actions">
+        {profilePhotoFile ? (
+          <>
+            <button className="profile-photo-save" type="button" onClick={() => void uploadProfilePhoto()} disabled={profilePhotoSaving}>{profilePhotoSaving ? "Uploading…" : "Save photo"}</button>
+            <button className="profile-photo-cancel" type="button" onClick={() => { setProfilePhotoFile(null); setProfilePhotoError(""); }} disabled={profilePhotoSaving}>Cancel</button>
+          </>
+        ) : (
+          <>
+            <button className="profile-photo-select" type="button" onClick={() => profilePhotoInputRef.current?.click()} disabled={profilePhotoSaving}>{profile.profileImageUrl ? "Change photo" : "Upload photo"}</button>
+            {profile.profileImageUrl && <button className="profile-photo-remove" type="button" onClick={() => void removeProfilePhoto()} disabled={profilePhotoSaving}>Remove</button>}
+          </>
+        )}
+      </div>
+      {profilePhotoError && <p className="profile-photo-error" role="alert">{profilePhotoError}</p>}
+      <small className="profile-photo-hint">JPG, PNG or WebP · up to 5 MB</small>
+    </div>
+    <div className="profile-photo-copy"><h2>Profile photo</h2><p>Choose a clear photo so your campus community can recognize you.</p></div>
+  </article>
+);
 
 const validateProfileStep = () => {
   const invalidUrl = (value: string) => {
@@ -1207,8 +1330,9 @@ const goToNextProfileStep = () => {
     return (
       <main className={`student-dashboard ${activeDashboardPage === "Overview" ? "peach-overview-shell" : ""}`}>
         <aside className="dashboard-sidebar">
-          <a className="dashboard-logo" href="#home">
-            zen<span>V</span><i>.</i>
+          <a className="dashboard-logo" href="#home" aria-label={PROJECT_TITLE}>
+            <img src="/zenv-logo.jpg" alt="ZenV" />
+            <span>{PROJECT_TITLE}</span>
           </a>
 
           <div className="sidebar-label">STUDENT WORKSPACE</div>
@@ -1247,7 +1371,7 @@ const goToNextProfileStep = () => {
           <div className="sidebar-bottom">
             <div className="sidebar-user">
               <div className="user-avatar">
-                {(signupData.name || "S").charAt(0).toUpperCase()}
+                {profile.profileImageUrl ? <img src={profile.profileImageUrl} alt="" /> : (signupData.name || "S").trim().split(/\s+/).slice(0, 2).map((part) => part.charAt(0).toUpperCase()).join("")}
               </div>
               <div className="sidebar-user-info">
                 <strong>{signupData.name || "Student"}</strong>
@@ -1268,13 +1392,14 @@ const goToNextProfileStep = () => {
           <header className={`dashboard-topbar ${activeDashboardPage === "Overview" ? "overview-topbar" : ""}`}>
             {activeDashboardPage === "Overview" ? (
               <>
+                <div className="dashboard-header-brand"><img src="/zenv-logo.jpg" alt="" /><strong>{PROJECT_TITLE}</strong></div>
                 <label className="overview-search"><span aria-hidden="true">⌕</span><input aria-label="Search your recent activity" placeholder="Search your activity" value={overviewSearch} onChange={(event) => setOverviewSearch(event.target.value)} /><kbd>/</kbd></label>
                 <button className="overview-account-button" type="button" onClick={() => { setActiveDashboardPage("My Profile"); void loadProfile(); }} aria-label={`Open profile for ${signupData.name || "student"}`}>
-                  <span>{(signupData.name || "S").trim().charAt(0).toUpperCase()}</span><span className="overview-account-copy"><strong>{signupData.name || "Student"}</strong><small>Student account</small></span><span className="overview-account-chevron" aria-hidden="true">⌄</span>
+                  <span>{profile.profileImageUrl ? <img src={profile.profileImageUrl} alt="" /> : (signupData.name || "S").trim().split(/\s+/).slice(0, 2).map((part) => part.charAt(0).toUpperCase()).join("")}</span><span className="overview-account-copy"><strong>{signupData.name || "Student"}</strong><small>Student account</small></span><span className="overview-account-chevron" aria-hidden="true">⌄</span>
                 </button>
               </>
             ) : (
-              <><div><span className="section-kicker">ZENV / STUDENT PILOT</span><p>Student workspace</p></div><span className="dashboard-account-status"><span className="status-dot" />Email verified</span></>
+              <><div className="dashboard-header-brand"><img src="/zenv-logo.jpg" alt="" /><strong>{PROJECT_TITLE}</strong></div><span className="dashboard-account-status"><span className="status-dot" />Email verified</span></>
             )}
           </header>
 
@@ -1786,19 +1911,13 @@ const goToNextProfileStep = () => {
     <h1>My Profile</h1>
     <p>{profileOverview ? "Your student profile and professional details." : "Build your student profile one step at a time."}</p>
     {profileError && <p className="profile-error" role="alert">{profileError}</p>}
+    {!profileLoading && profilePhotoWidget}
 
     {profileLoading ? (
       <p className="profile-loading">Loading your profile...</p>
     ) : profileOverview ? (
       <div className="profile-overview">
         <article className="profile-hero">
-          {profile.profileImageUrl ? (
-            <img className="profile-avatar" src={profile.profileImageUrl} alt="" />
-          ) : (
-            <div className="profile-avatar profile-avatar-initials" aria-hidden="true">
-              {(profile.name || "S").trim().charAt(0).toUpperCase()}
-            </div>
-          )}
           <div className="profile-hero-copy">
             <h2>{profile.name || "Student"}</h2>
             <p className="profile-headline">
@@ -1918,8 +2037,8 @@ const goToNextProfileStep = () => {
   return (
     <main className="public-landing">
       <nav className="navbar">
-        <a className="brand" href="#home" onClick={closeMenu}>
-          zen<span>V</span><i>.</i>
+        <a className="brand" href="#home" onClick={closeMenu} aria-label={PROJECT_TITLE}>
+          <img src="/zenv-logo.jpg" alt="ZenV" /><span>{PROJECT_TITLE}</span>
         </a>
 
         <button
@@ -2276,8 +2395,8 @@ const goToNextProfileStep = () => {
       </section>
 
       <footer className="footer">
-        <a className="brand footer-brand" href="#home">
-          zen<span>V</span><i>.</i>
+        <a className="brand footer-brand" href="#home" aria-label={PROJECT_TITLE}>
+          <img src="/zenv-logo.jpg" alt="ZenV" /><span>{PROJECT_TITLE}</span>
         </a>
 
         <p>A community built through student contributions.</p>
@@ -2322,7 +2441,7 @@ const goToNextProfileStep = () => {
               </button>
 
               <div className="auth-brand">
-                zen<span>V</span>.
+                <img src="/zenv-logo.jpg" alt="ZenV" /><span>{PROJECT_TITLE}</span>
               </div>
 
               <div className="section-kicker">

@@ -49,6 +49,12 @@ const otpTtlMinutes = 10;
 const maxOtpAttempts = 5;
 const resendCooldownMs = 60_000;
 const allowedOrigin = process.env.WEB_ORIGIN ?? "http://localhost:5173";
+const maxProfilePhotoBytes = 5 * 1024 * 1024;
+const allowedProfilePhotoTypes = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
 
 const SESSION_DURATION = 7 * 24 * 60 * 60; // 7 days
 
@@ -1253,6 +1259,153 @@ app.get("/api/profile", async (c) => {
   } catch (error) {
     console.error("Fetch profile failed:", error);
     return c.json({ error: "Could not fetch profile." }, 500);
+  }
+});
+
+function getOwnedProfilePhotoPublicId(imageUrl: string | null, studentId: string) {
+  if (!imageUrl) return null;
+
+  try {
+    const url = new URL(imageUrl);
+    if (url.hostname !== "res.cloudinary.com") return null;
+
+    const segments = url.pathname.split("/").filter(Boolean);
+    const uploadIndex = segments.indexOf("upload");
+    if (uploadIndex < 0 || segments[uploadIndex - 1] !== "image") return null;
+
+    const assetSegments = segments.slice(uploadIndex + 1);
+    if (assetSegments[0] && /^v\d+$/.test(assetSegments[0])) assetSegments.shift();
+
+    const assetPath = assetSegments.join("/").replace(/\.[^/.]+$/, "");
+    const expectedPrefix = `zenv/profile-photos/${studentId}/`;
+    return assetPath.startsWith(expectedPrefix) ? assetPath : null;
+  } catch {
+    return null;
+  }
+}
+
+// Upload a profile photo to Cloudinary and save only its URL in the student's row.
+app.post("/api/profile/photo", async (c) => {
+  const studentId = getSessionStudentId(c);
+  if (!studentId) return c.json({ error: "Please log in first." }, 401);
+
+  const contentLength = Number(c.req.header("content-length") ?? 0);
+  if (contentLength > maxProfilePhotoBytes + 64 * 1024) {
+    return c.json({ error: "Profile photos must be 5 MB or smaller." }, 413);
+  }
+
+  let photo: File | undefined;
+  try {
+    const form = await c.req.parseBody();
+    const value = form.photo;
+    if (value && typeof value === "object" && "arrayBuffer" in value) {
+      photo = value as File;
+    }
+  } catch {
+    return c.json({ error: "Could not read the uploaded photo." }, 400);
+  }
+
+  if (!photo || photo.size === 0) {
+    return c.json({ error: "Choose a JPG, PNG, or WebP photo to upload." }, 400);
+  }
+  if (photo.size > maxProfilePhotoBytes) {
+    return c.json({ error: "Profile photos must be 5 MB or smaller." }, 413);
+  }
+  if (!allowedProfilePhotoTypes.has(photo.type.toLowerCase())) {
+    return c.json({ error: "Upload a JPG, JPEG, PNG, or WebP image." }, 415);
+  }
+
+  let uploadedPublicId: string | null = null;
+  try {
+    const [student] = await db
+      .select({ profileImageUrl: students.profileImageUrl })
+      .from(students)
+      .where(eq(students.id, studentId))
+      .limit(1);
+    if (!student) return c.json({ error: "Student profile not found." }, 404);
+
+    const upload = await new Promise<{
+      secure_url: string;
+      public_id: string;
+      format: string;
+    }>((resolve, reject) => {
+      const stream = cloudinary.uploader.upload_stream({
+        folder: `zenv/profile-photos/${studentId}`,
+        resource_type: "image",
+        allowed_formats: ["jpg", "jpeg", "png", "webp"],
+      }, (error, result) => {
+        if (error || !result) {
+          reject(error ?? new Error("Cloudinary returned no upload result."));
+        } else {
+          resolve(result as { secure_url: string; public_id: string; format: string });
+        }
+      });
+      void photo!.arrayBuffer().then((buffer) => stream.end(Buffer.from(buffer)), reject);
+    });
+
+    if (!["jpg", "jpeg", "png", "webp"].includes(upload.format.toLowerCase())) {
+      await cloudinary.uploader.destroy(upload.public_id, { resource_type: "image" });
+      return c.json({ error: "The uploaded file is not a supported image format." }, 415);
+    }
+    uploadedPublicId = upload.public_id;
+
+    const [updated] = await db
+      .update(students)
+      .set({ profileImageUrl: upload.secure_url })
+      .where(eq(students.id, studentId))
+      .returning({ profileImageUrl: students.profileImageUrl });
+
+    if (!updated) {
+      await cloudinary.uploader.destroy(upload.public_id, { resource_type: "image" });
+      return c.json({ error: "Student profile not found." }, 404);
+    }
+
+    const oldPublicId = getOwnedProfilePhotoPublicId(student.profileImageUrl, studentId);
+    if (oldPublicId) {
+      await cloudinary.uploader.destroy(oldPublicId, { resource_type: "image" }).catch((error) => {
+        console.error("Could not remove replaced profile photo:", error);
+      });
+    }
+
+    return c.json({ profileImageUrl: updated.profileImageUrl });
+  } catch (error) {
+    if (uploadedPublicId) {
+      await cloudinary.uploader.destroy(uploadedPublicId, { resource_type: "image" }).catch(() => undefined);
+    }
+    console.error("Profile photo upload failed:", error);
+    return c.json({ error: "Could not upload your photo. Please try again." }, 500);
+  }
+});
+
+// Remove only the authenticated student's saved profile photo.
+app.delete("/api/profile/photo", async (c) => {
+  const studentId = getSessionStudentId(c);
+  if (!studentId) return c.json({ error: "Please log in first." }, 401);
+
+  try {
+    const [student] = await db
+      .select({ profileImageUrl: students.profileImageUrl })
+      .from(students)
+      .where(eq(students.id, studentId))
+      .limit(1);
+    if (!student) return c.json({ error: "Student profile not found." }, 404);
+
+    await db
+      .update(students)
+      .set({ profileImageUrl: null })
+      .where(eq(students.id, studentId));
+
+    const publicId = getOwnedProfilePhotoPublicId(student.profileImageUrl, studentId);
+    if (publicId) {
+      await cloudinary.uploader.destroy(publicId, { resource_type: "image" }).catch((error) => {
+        console.error("Could not remove profile photo from Cloudinary:", error);
+      });
+    }
+
+    return c.json({ profileImageUrl: null });
+  } catch (error) {
+    console.error("Profile photo removal failed:", error);
+    return c.json({ error: "Could not remove your photo. Please try again." }, 500);
   }
 });
 
