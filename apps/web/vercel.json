@@ -1,0 +1,9 @@
+
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://api-production-869e179d.up.railway.app/api/:path*"
+    }
+  ]
+}
