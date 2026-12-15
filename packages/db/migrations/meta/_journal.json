@@ -36,6 +36,27 @@
       "when": 1797151964813,
       "tag": "0004_complete_galactus",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797323141206,
+      "tag": "0005_past_shinko_yamashiro",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797323141207,
+      "tag": "0006_referral_attribution",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797323141208,
+      "tag": "0007_campus_ambassador_applications",
+      "breakpoints": true
     }
   ]
 }

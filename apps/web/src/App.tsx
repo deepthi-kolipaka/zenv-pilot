@@ -1,6 +1,6 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { GoogleLogin } from "@react-oauth/google";
+import { useGoogleOAuth, type CredentialResponse } from "@react-oauth/google";
 import { AnimatePresence, motion } from "framer-motion";
 import "./App.css";
 
@@ -70,11 +70,173 @@ type SignupData = {
   email: string;
   password: string;
   otp: string;
+  referralCode: string;
+};
+type ReferralDetails = {
+  referralCode: string;
+  statistics: {
+    total: number;
+    verified: number;
+    pendingVerification: number;
+  };
+  referrals: Array<{
+    name: string;
+    signedUpAt: string;
+    status: "verified" | "pending";
+  }>;
+};
+type StudentSubmission = {
+  id: string;
+  type: string;
+  title: string;
+  description: string;
+  submittedAt: string;
+  status: string;
+  statusLabel: string;
+  url: string | null;
+  adminNote: string | null;
+  reviewedAt: string | null;
+};
+type CampusAmbassadorApplication = {
+  id: string;
+  motivation: string;
+  promotionPlan: string;
+  organizedEvents: boolean;
+  linkedinUrl: string | null;
+  agreementAccepted: boolean;
+  status: string;
+  submittedAt: string;
+  updatedAt: string;
+  reviewedAt: string | null;
+};
+type CampusAmbassadorData = {
+  student: { name: string; email: string; college: string | null; branch: string | null; currentYear: number | null };
+  application: CampusAmbassadorApplication | null;
 };
 
-type AuthScreen = "closed" | "signup" | "login" | "otp" | "success";
+function isReferralDetails(value: unknown): value is ReferralDetails {
+  if (!value || typeof value !== "object") return false;
+  const details = value as Partial<ReferralDetails>;
+  return typeof details.referralCode === "string" &&
+    !!details.statistics &&
+    Number.isFinite(details.statistics.total) &&
+    Number.isFinite(details.statistics.verified) &&
+    Number.isFinite(details.statistics.pendingVerification) &&
+    Array.isArray(details.referrals) &&
+    details.referrals.every((referral) =>
+      !!referral &&
+      typeof referral.name === "string" &&
+      typeof referral.signedUpAt === "string" &&
+      (referral.status === "verified" || referral.status === "pending")
+    );
+}
+
+function isStudentSubmissionsResponse(
+  value: unknown
+): value is { submissions: StudentSubmission[] } {
+  if (!value || typeof value !== "object" || !("submissions" in value)) return false;
+  const submissions = value.submissions;
+  return Array.isArray(submissions) && submissions.every((item) =>
+    !!item &&
+    typeof item.id === "string" &&
+    typeof item.type === "string" &&
+    typeof item.title === "string" &&
+    typeof item.description === "string" &&
+    typeof item.submittedAt === "string" &&
+    typeof item.status === "string" &&
+    typeof item.statusLabel === "string" &&
+    (item.url === null || typeof item.url === "string") &&
+    (item.adminNote === null || typeof item.adminNote === "string") &&
+    (item.reviewedAt === null || typeof item.reviewedAt === "string")
+  );
+}
+type AuthScreen =
+  | "closed"
+  | "signup"
+  | "login"
+  | "otp"
+  | "profile"
+  | "success";
 
 const API_BASE_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+
+type GoogleLoginCallbacks = {
+  current: {
+    onSuccess: (response: CredentialResponse) => void;
+    onError: () => void;
+  };
+};
+
+type GoogleIdentityApi = {
+  initialize: (config: {
+    client_id: string;
+    callback: (response: CredentialResponse) => void;
+  }) => void;
+  renderButton: (
+    parent: HTMLElement,
+    options: { type: "standard"; theme: "outline"; size: "large" }
+  ) => void;
+};
+
+declare global {
+  interface Window {
+    google?: { accounts?: { id?: GoogleIdentityApi } };
+    __zenvGoogleIdentityInitialized?: boolean;
+    __zenvActiveGoogleLoginCallbacks?: GoogleLoginCallbacks | null;
+    __zenvGoogleButtonContainers?: WeakSet<HTMLElement>;
+  }
+}
+
+function ZenVGoogleLoginButton({
+  onSuccess,
+  onError,
+}: {
+  onSuccess: (response: CredentialResponse) => void;
+  onError: () => void;
+}) {
+  const { clientId, scriptLoadedSuccessfully } = useGoogleOAuth();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const callbacksRef = useRef({ onSuccess, onError });
+  callbacksRef.current = { onSuccess, onError };
+
+  useEffect(() => {
+    const identityApi = window.google?.accounts?.id;
+    const container = containerRef.current;
+    if (!scriptLoadedSuccessfully || !clientId || !identityApi || !container) return;
+
+    window.__zenvActiveGoogleLoginCallbacks = callbacksRef;
+
+    if (!window.__zenvGoogleIdentityInitialized) {
+      identityApi.initialize({
+        client_id: clientId,
+        callback: (response) => {
+          const callbacks = window.__zenvActiveGoogleLoginCallbacks?.current;
+          if (response?.credential) callbacks?.onSuccess(response);
+          else callbacks?.onError();
+        },
+      });
+      window.__zenvGoogleIdentityInitialized = true;
+    }
+
+    window.__zenvGoogleButtonContainers ??= new WeakSet<HTMLElement>();
+    if (!window.__zenvGoogleButtonContainers.has(container)) {
+      identityApi.renderButton(container, {
+        type: "standard",
+        theme: "outline",
+        size: "large",
+      });
+      window.__zenvGoogleButtonContainers.add(container);
+    }
+
+    return () => {
+      if (window.__zenvActiveGoogleLoginCallbacks === callbacksRef) {
+        window.__zenvActiveGoogleLoginCallbacks = null;
+      }
+    };
+  }, [clientId, scriptLoadedSuccessfully]);
+
+  return <div className="google-login" ref={containerRef} />;
+}
 
 function App() {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -87,11 +249,12 @@ function App() {
   const [activeDashboardPage, setActiveDashboardPage] = useState("Overview");
 
   const [signupData, setSignupData] = useState<SignupData>({
-    name: "",
-    email: "",
-    password: "",
-    otp: "",
-  });
+  name: "",
+  email: "",
+  password: "",
+  otp: "",
+  referralCode: "",
+});
 
   const [otpDigits, setOtpDigits] = useState<string[]>([
     "", "", "", "", "", "",
@@ -108,10 +271,25 @@ const [linkedinError, setLinkedinError] = useState("");
 const [linkedinSuccess, setLinkedinSuccess] = useState("");
 const [testimonialExperience, setTestimonialExperience] = useState("");
 const [testimonialVideoUrl, setTestimonialVideoUrl] = useState("");
+const [testimonialMethod, setTestimonialMethod] = useState<"upload" | "link">("upload");
+const [testimonialVideoFile, setTestimonialVideoFile] = useState<File | null>(null);
+const [testimonialConsentFile, setTestimonialConsentFile] = useState<File | null>(null);
+const [testimonialVideoPreview, setTestimonialVideoPreview] = useState("");
 const [testimonialConsent, setTestimonialConsent] = useState(false);
 const [testimonialBusy, setTestimonialBusy] = useState(false);
 const [testimonialError, setTestimonialError] = useState("");
 const [testimonialSuccess, setTestimonialSuccess] = useState("");
+useEffect(() => {
+  if (!testimonialVideoFile) {
+    setTestimonialVideoPreview("");
+    return;
+  }
+
+  const previewUrl = URL.createObjectURL(testimonialVideoFile);
+  setTestimonialVideoPreview(previewUrl);
+
+  return () => URL.revokeObjectURL(previewUrl);
+}, [testimonialVideoFile]);
 const [profile, setProfile] = useState({
   name: "",
   email: "",
@@ -126,12 +304,34 @@ const [profile, setProfile] = useState({
   linkedinUrl: "",
   githubUrl: "",
   skills: "",
+  profileImageUrl: "",
 });
 
 const [profileLoading, setProfileLoading] = useState(false);
 const [profileSaving, setProfileSaving] = useState(false);
 const [profileError, setProfileError] = useState("");
-const [profileSuccess, setProfileSuccess] = useState("");
+const [profileStep, setProfileStep] = useState(0);
+const [profileOverview, setProfileOverview] = useState(false);
+const [referralDetails, setReferralDetails] = useState<ReferralDetails | null>(null);
+const [referralLoading, setReferralLoading] = useState(false);
+const [referralError, setReferralError] = useState("");
+const [referralFeedback, setReferralFeedback] = useState("");
+const [mySubmissions, setMySubmissions] = useState<StudentSubmission[]>([]);
+const [mySubmissionsLoading, setMySubmissionsLoading] = useState(false);
+const [mySubmissionsError, setMySubmissionsError] = useState("");
+const [submissionTypeFilter, setSubmissionTypeFilter] = useState("all");
+const [submissionStatusFilter, setSubmissionStatusFilter] = useState("all");
+const [overviewSearch, setOverviewSearch] = useState("");
+const [ambassadorData, setAmbassadorData] = useState<CampusAmbassadorData | null>(null);
+const [ambassadorLoading, setAmbassadorLoading] = useState(false);
+const [ambassadorSaving, setAmbassadorSaving] = useState(false);
+const [ambassadorError, setAmbassadorError] = useState("");
+const [ambassadorSuccess, setAmbassadorSuccess] = useState("");
+const [ambassadorMotivation, setAmbassadorMotivation] = useState("");
+const [ambassadorPromotionPlan, setAmbassadorPromotionPlan] = useState("");
+const [ambassadorOrganizedEvents, setAmbassadorOrganizedEvents] = useState<boolean | null>(null);
+const [ambassadorLinkedinUrl, setAmbassadorLinkedinUrl] = useState("");
+const [ambassadorAgreement, setAmbassadorAgreement] = useState(false);
 const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   useEffect(() => {
@@ -204,6 +404,106 @@ const otpInputRefs = useRef<Array<HTMLInputElement | null>>([]);
     };
   };
 
+  const loadMySubmissions = async () => {
+    setMySubmissionsLoading(true);
+    setMySubmissionsError("");
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/submissions`, {
+        credentials: "include",
+      });
+      const responseText = await response.text();
+      let result: unknown;
+
+      try {
+        result = JSON.parse(responseText);
+      } catch {
+        const bodyPreview = responseText.trim().slice(0, 250);
+        throw new Error(
+          `Submissions endpoint returned a non-JSON response (HTTP ${response.status}).${bodyPreview ? ` Server response: ${bodyPreview}` : ""}`
+        );
+      }
+
+      if (!response.ok) {
+        const serverError = result && typeof result === "object" &&
+          "error" in result && typeof result.error === "string"
+          ? result.error
+          : `Could not load submissions (HTTP ${response.status}).`;
+        throw new Error(serverError);
+      }
+
+      if (!isStudentSubmissionsResponse(result)) {
+        throw new Error("The submissions endpoint returned an unexpected response.");
+      }
+      setMySubmissions(result.submissions);
+    } catch (error) {
+      setMySubmissionsError(
+        error instanceof Error ? error.message : "Could not load submissions."
+      );
+    } finally {
+      setMySubmissionsLoading(false);
+    }
+  };
+
+  const loadOverviewData = () => {
+    void loadMySubmissions();
+    void loadReferrals();
+  };
+
+  const loadCampusAmbassadorApplication = async () => {
+    setAmbassadorLoading(true);
+    setAmbassadorError("");
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/campus-ambassador/application`, { credentials: "include" });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error ?? "Could not load your application.");
+      const data = result as CampusAmbassadorData;
+      setAmbassadorData(data);
+      const application = data.application;
+      setAmbassadorMotivation(application?.motivation ?? "");
+      setAmbassadorPromotionPlan(application?.promotionPlan ?? "");
+      setAmbassadorOrganizedEvents(application ? application.organizedEvents : null);
+      setAmbassadorLinkedinUrl(application?.linkedinUrl ?? "");
+      setAmbassadorAgreement(application?.agreementAccepted ?? false);
+    } catch (error) {
+      setAmbassadorError(error instanceof Error ? error.message : "Could not load your application.");
+    } finally {
+      setAmbassadorLoading(false);
+    }
+  };
+
+  const submitCampusAmbassadorApplication = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setAmbassadorError("");
+    setAmbassadorSuccess("");
+    if (ambassadorOrganizedEvents === null) {
+      setAmbassadorError("Please answer whether you have organized college events or activities.");
+      return;
+    }
+    if (!ambassadorAgreement) {
+      setAmbassadorError("Please accept the Campus Ambassador agreement before submitting.");
+      return;
+    }
+    setAmbassadorSaving(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/campus-ambassador/application`, {
+        method: ambassadorData?.application ? "PUT" : "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ motivation: ambassadorMotivation, promotionPlan: ambassadorPromotionPlan, organizedEvents: ambassadorOrganizedEvents, linkedinUrl: ambassadorLinkedinUrl, agreementAccepted: ambassadorAgreement }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error ?? "Could not save your application.");
+      setAmbassadorSuccess(result.message ?? "Your application has been saved.");
+      await loadCampusAmbassadorApplication();
+      void loadMySubmissions();
+    } catch (error) {
+      setAmbassadorError(error instanceof Error ? error.message : "Could not save your application.");
+    } finally {
+      setAmbassadorSaving(false);
+    }
+  };
+
 const submitLinkedInContribution = async (
   event: FormEvent<HTMLFormElement>
 ) => {
@@ -246,6 +546,7 @@ const submitLinkedInContribution = async (
     setLinkedinPostUrl("");
     setLinkedinDescription("");
     setLinkedinConsent(false);
+    void loadMySubmissions();
   } catch (error) {
     setLinkedinError(
       error instanceof Error ? error.message : "Something went wrong."
@@ -254,53 +555,124 @@ const submitLinkedInContribution = async (
     setLinkedinBusy(false);
   }
 };
-  const submitTestimonial = async (
-    event: FormEvent<HTMLFormElement>
-  ) => {
-    event.preventDefault();
-    setTestimonialBusy(true);
-    setTestimonialError("");
-    setTestimonialSuccess("");
 
-    try {
-      const response = await fetch(
-        `${API_BASE_URL}/api/submissions/testimonial`,
+const submitTestimonial = async (
+  event: FormEvent<HTMLFormElement>
+) => {
+  event.preventDefault();
+  setTestimonialBusy(true);
+  setTestimonialError("");
+  setTestimonialSuccess("");
+
+  try {
+    let finalVideoUrl = testimonialVideoUrl.trim();
+    let consentImageUrl = "";
+
+    const uploadToCloudinary = async (file: File): Promise<string> => {
+      // Get a secure upload signature from our backend.
+      const signatureResponse = await fetch(
+        `${API_BASE_URL}/api/uploads/cloudinary-signature`,
         {
           method: "POST",
           credentials: "include",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            experience: testimonialExperience,
-            videoUrl: testimonialVideoUrl,
-            consentGiven: testimonialConsent,
-          }),
         }
       );
 
-      const result = await response.json().catch(() => ({}));
+      const signatureData = await signatureResponse.json();
 
-      if (!response.ok) {
+      if (!signatureResponse.ok) {
         throw new Error(
-          result.error || "Unable to submit your testimonial."
+          signatureData.error || "Could not prepare file upload."
         );
       }
 
-      setTestimonialSuccess(
-        "Your testimonial has been submitted for review."
+      // Upload the file directly to Cloudinary.
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("api_key", signatureData.apiKey);
+      formData.append("timestamp", String(signatureData.timestamp));
+      formData.append("folder", signatureData.folder);
+      formData.append("signature", signatureData.signature);
+
+      const uploadResponse = await fetch(
+        `https://api.cloudinary.com/v1_1/${signatureData.cloudName}/auto/upload`,
+        {
+          method: "POST",
+          body: formData,
+        }
       );
-      setTestimonialExperience("");
-      setTestimonialVideoUrl("");
-      setTestimonialConsent(false);
-    } catch (error) {
-      setTestimonialError(
-        error instanceof Error ? error.message : "Something went wrong."
-      );
-    } finally {
-      setTestimonialBusy(false);
+
+      const uploadData = await uploadResponse.json();
+
+      if (!uploadResponse.ok || !uploadData.secure_url) {
+        throw new Error(
+          uploadData.error?.message || "Cloudinary file upload failed."
+        );
+      }
+
+      return uploadData.secure_url;
+    };
+
+    // Upload video and consent screenshot if the student selected file upload.
+    if (testimonialMethod === "upload") {
+      if (!testimonialVideoFile) {
+        throw new Error("Please select your testimonial video.");
+      }
+
+      if (!testimonialConsentFile) {
+        throw new Error("Please upload your consent screenshot.");
+      }
+
+      finalVideoUrl = await uploadToCloudinary(testimonialVideoFile);
+      consentImageUrl = await uploadToCloudinary(testimonialConsentFile);
     }
-  };
+
+    // Submit the testimonial and uploaded file URLs to our backend.
+    const response = await fetch(
+      `${API_BASE_URL}/api/submissions/testimonial`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          experience: testimonialExperience,
+          videoUrl: finalVideoUrl,
+          consentImageUrl,
+          submissionMethod: testimonialMethod,
+          consentGiven: testimonialConsent,
+        }),
+      }
+    );
+
+    const result = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      throw new Error(
+        result.error || "Unable to submit your testimonial."
+      );
+    }
+
+    setTestimonialSuccess(
+      "Your testimonial has been submitted for review."
+    );
+
+    setTestimonialExperience("");
+    setTestimonialVideoUrl("");
+    setTestimonialVideoFile(null);
+    setTestimonialConsentFile(null);
+    setTestimonialConsent(false);
+    setTestimonialMethod("upload");
+    void loadMySubmissions();
+  } catch (error) {
+    setTestimonialError(
+      error instanceof Error ? error.message : "Something went wrong."
+    );
+  } finally {
+    setTestimonialBusy(false);
+  }
+};
 
   const startSignup = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -310,10 +682,11 @@ const submitLinkedInContribution = async (
 
     try {
       const result = await postAuth("signup", {
-        name: signupData.name,
-        email: signupData.email,
-        password: signupData.password,
-      });
+  name: signupData.name,
+  email: signupData.email,
+  password: signupData.password,
+  referralCode: signupData.referralCode.trim().toUpperCase(),
+});
 
       setOtpDigits(["", "", "", "", "", ""]);
       updateSignup("otp", "");
@@ -357,6 +730,7 @@ const submitLinkedInContribution = async (
 
       setAuthScreen("closed");
       setDashboardOpen(true);
+      loadOverviewData();
     } catch (error) {
       setAuthError(
         error instanceof Error ? error.message : "Could not log in."
@@ -393,6 +767,7 @@ const submitLinkedInContribution = async (
 
       setAuthScreen("closed");
       setDashboardOpen(true);
+      loadOverviewData();
     } catch (error) {
       setAuthError(
         error instanceof Error ? error.message : "Google login failed."
@@ -422,7 +797,14 @@ const submitLinkedInContribution = async (
         password: "",
         otp: "",
       }));
-      setAuthScreen("success");
+      setProfile((previous) => ({
+  ...previous,
+  name: signupData.name,
+  email: signupData.email,
+}));
+setProfileStep(0);
+setProfileError("");
+setAuthScreen("profile");
     } catch (error) {
       setAuthError(
         error instanceof Error
@@ -465,7 +847,6 @@ const submitLinkedInContribution = async (
   const loadProfile = async () => {
     setProfileLoading(true);
     setProfileError("");
-    setProfileSuccess("");
 
     try {
       const response = await fetch(`${API_BASE_URL}/api/profile`, {
@@ -492,7 +873,14 @@ const submitLinkedInContribution = async (
         linkedinUrl: result.profile.linkedinUrl ?? "",
         githubUrl: result.profile.githubUrl ?? "",
         skills: result.profile.skills ?? "",
+        profileImageUrl: result.profile.profileImageUrl ?? "",
       });
+      setProfileOverview(Boolean(
+        result.profile.phone || result.profile.country || result.profile.state ||
+        result.profile.college || result.profile.branch || result.profile.degree ||
+        result.profile.currentYear || result.profile.graduationYear ||
+        result.profile.linkedinUrl || result.profile.githubUrl || result.profile.skills
+      ));
     } catch (error) {
       setProfileError(
         error instanceof Error ? error.message : "Could not load profile."
@@ -501,11 +889,103 @@ const submitLinkedInContribution = async (
       setProfileLoading(false);
     }
   };
-  const saveProfile = async (event: FormEvent) => {
+
+  const loadReferrals = async () => {
+    setReferralLoading(true);
+    setReferralError("");
+    setReferralFeedback("");
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/referrals`, {
+        credentials: "include",
+      });
+      const responseText = await response.text();
+      let result: unknown;
+
+      try {
+        result = JSON.parse(responseText);
+      } catch {
+        const contentType = response.headers.get("content-type") ?? "unknown content type";
+        const bodyPreview = responseText.trim().slice(0, 300);
+        throw new Error(
+          `Referral endpoint returned a non-JSON response (HTTP ${response.status}, ${contentType}).${bodyPreview ? ` Server response: ${bodyPreview}` : ""}`
+        );
+      }
+
+      if (!response.ok) {
+        const serverError =
+          result && typeof result === "object" &&
+          "error" in result && typeof result.error === "string"
+            ? result.error
+            : `Referral request failed with HTTP ${response.status}.`;
+        throw new Error(serverError);
+      }
+
+      if (!isReferralDetails(result)) {
+        throw new Error("Referral endpoint returned JSON in an unexpected format.");
+      }
+      setReferralDetails(result);
+    } catch (error) {
+      setReferralError(error instanceof Error ? error.message : "Could not load referrals.");
+    } finally {
+      setReferralLoading(false);
+    }
+  };
+
+  const copyReferralText = async (text: string) => {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+
+    const input = document.createElement("textarea");
+    input.value = text;
+    input.style.position = "fixed";
+    input.style.opacity = "0";
+    document.body.appendChild(input);
+    input.select();
+    const copied = document.execCommand("copy");
+    input.remove();
+    if (!copied) throw new Error("Clipboard access is unavailable in this browser.");
+  };
+
+  const copyReferralCode = async () => {
+    if (!referralDetails) return;
+    try {
+      await copyReferralText(referralDetails.referralCode);
+      setReferralFeedback("Referral code copied.");
+    } catch {
+      setReferralFeedback("Could not copy the referral code. Please select and copy it.");
+    }
+  };
+
+  const shareReferralCode = async () => {
+    if (!referralDetails) return;
+    const message = `Join me in the ZenV Student Pilot. Use my referral code: ${referralDetails.referralCode}`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: "Join the ZenV Student Pilot", text: message });
+        setReferralFeedback("Invitation shared.");
+        return;
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "AbortError") return;
+      }
+    }
+
+    try {
+      await copyReferralText(message);
+      setReferralFeedback("Invitation copied. Share it with a friend.");
+    } catch {
+      setReferralFeedback("Could not share or copy the invitation in this browser.");
+    }
+  };
+
+  const saveOnboardingProfile = async (
+    event: FormEvent<HTMLFormElement>
+  ) => {
     event.preventDefault();
     setProfileSaving(true);
     setProfileError("");
-    setProfileSuccess("");
 
     try {
       const response = await fetch(`${API_BASE_URL}/api/profile`, {
@@ -515,6 +995,7 @@ const submitLinkedInContribution = async (
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
+          name: profile.name,
           country: profile.country,
           state: profile.state,
           college: profile.college,
@@ -533,29 +1014,184 @@ const submitLinkedInContribution = async (
         }),
       });
 
-      const result = await response.json();
+      const result = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        throw new Error(result.error ?? "Could not save profile.");
+        throw new Error(result.error ?? "Could not save your profile.");
       }
 
-      setProfileSuccess("Profile updated successfully.");
+      setAuthScreen("closed");
+      setDashboardOpen(true);
+      setActiveDashboardPage("Overview");
+      loadOverviewData();
     } catch (error) {
       setProfileError(
-        error instanceof Error ? error.message : "Could not save profile."
+        error instanceof Error
+          ? error.message
+          : "Could not save your profile."
       );
     } finally {
       setProfileSaving(false);
     }
   };
+
+  const skipProfileSetup = () => {
+    setAuthScreen("closed");
+    setDashboardOpen(true);
+    setActiveDashboardPage("Overview");
+    loadOverviewData();
+  };
+const saveProfile = async (event: FormEvent<HTMLFormElement>) => {
+  event.preventDefault();
+
+  setProfileSaving(true);
+  setProfileError("");
+
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/profile`, {
+      method: "PUT",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        name: profile.name,
+        country: profile.country,
+        state: profile.state,
+        college: profile.college,
+        branch: profile.branch,
+        phone: profile.phone,
+        degree: profile.degree,
+        currentYear: profile.currentYear
+          ? Number(profile.currentYear)
+          : null,
+        graduationYear: profile.graduationYear
+          ? Number(profile.graduationYear)
+          : null,
+        linkedinUrl: profile.linkedinUrl,
+        githubUrl: profile.githubUrl,
+        skills: profile.skills,
+      }),
+    });
+
+    const result = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      throw new Error(result.error || "Failed to save profile.");
+    }
+
+    const saved = result.profile;
+    if (saved) {
+      setProfile((previous) => ({
+        ...previous,
+        name: saved.name ?? previous.name,
+        email: saved.email ?? previous.email,
+        country: saved.country ?? "",
+        state: saved.state ?? "",
+        college: saved.college ?? "",
+        branch: saved.branch ?? "",
+        phone: saved.phone ?? "",
+        degree: saved.degree ?? "",
+        currentYear: saved.currentYear?.toString() ?? "",
+        graduationYear: saved.graduationYear?.toString() ?? "",
+        linkedinUrl: saved.linkedinUrl ?? "",
+        githubUrl: saved.githubUrl ?? "",
+        skills: saved.skills ?? "",
+      }));
+    }
+    setProfileOverview(true);
+  } catch (error) {
+    setProfileError(
+      error instanceof Error
+        ? error.message
+        : "Failed to save profile."
+    );
+  } finally {
+    setProfileSaving(false);
+  }
+};
+
+const editProfile = () => {
+  setProfileStep(0);
+  setProfileOverview(false);
+  setProfileError("");
+};
+
+const validateProfileStep = () => {
+  const invalidUrl = (value: string) => {
+    if (!value.trim()) return false;
+    try {
+      const url = new URL(value);
+      return url.protocol !== "https:" && url.protocol !== "http:";
+    } catch {
+      return true;
+    }
+  };
+
+  if (profileStep === 1) {
+    const year = profile.currentYear ? Number(profile.currentYear) : null;
+    const graduationYear = profile.graduationYear ? Number(profile.graduationYear) : null;
+    if (year !== null && (!Number.isInteger(year) || year < 1 || year > 6)) {
+      setProfileError("Current year must be between 1 and 6.");
+      return false;
+    }
+    if (graduationYear !== null && (!Number.isInteger(graduationYear) || graduationYear < 2020 || graduationYear > 2100)) {
+      setProfileError("Enter a valid graduation year.");
+      return false;
+    }
+  }
+  if (profileStep === 0 && !profile.name.trim()) {
+    setProfileError("Enter your full name to continue.");
+    return false;
+  }
+  if (profileStep === 2 && (invalidUrl(profile.linkedinUrl) || invalidUrl(profile.githubUrl))) {
+    setProfileError("Enter a valid http or https profile URL.");
+    return false;
+  }
+  setProfileError("");
+  return true;
+};
+
+const goToNextProfileStep = () => {
+  if (validateProfileStep()) setProfileStep((step) => Math.min(step + 1, 2));
+};
   if (dashboardOpen) {
+    const submissionTypes = [...new Set(mySubmissions.map((submission) => submission.type))].sort();
+    const submissionStatuses = [...new Map(
+      mySubmissions.map((submission) => [submission.status, submission.statusLabel])
+    ).entries()].sort((left, right) => left[1].localeCompare(right[1]));
+    const visibleSubmissions = mySubmissions
+      .filter((submission) => submissionTypeFilter === "all" || submission.type === submissionTypeFilter)
+      .filter((submission) => submissionStatusFilter === "all" || submission.status === submissionStatusFilter)
+      .sort((left, right) => Date.parse(right.submittedAt) - Date.parse(left.submittedAt));
+    const overviewSubmissions = [...mySubmissions].sort((left, right) => Date.parse(right.submittedAt) - Date.parse(left.submittedAt));
+    const contributionSubmissions = overviewSubmissions.filter((submission) => submission.type !== "Referral");
+    const testimonialCount = overviewSubmissions.filter((submission) => submission.type === "Testimonial").length;
+    const ambassadorSubmission = overviewSubmissions.find((submission) => submission.type === "Campus Ambassador");
+    const overviewSearchTerm = overviewSearch.trim().toLowerCase();
+    const recentOverviewSubmissions = overviewSubmissions
+      .filter((submission) => !overviewSearchTerm || `${submission.type} ${submission.title} ${submission.description} ${submission.statusLabel}`.toLowerCase().includes(overviewSearchTerm))
+      .slice(0, 5);
+    const activityMonths = Array.from({ length: 6 }, (_, index) => {
+      const date = new Date();
+      date.setDate(1);
+      date.setMonth(date.getMonth() - (5 - index));
+      const monthKey = `${date.getFullYear()}-${date.getMonth()}`;
+      const count = overviewSubmissions.filter((submission) => {
+        const submitted = new Date(submission.submittedAt);
+        return `${submitted.getFullYear()}-${submitted.getMonth()}` === monthKey;
+      }).length;
+      return { label: date.toLocaleDateString(undefined, { month: "short" }), count };
+    });
+    const maxActivity = Math.max(1, ...activityMonths.map((month) => month.count));
+
     const dashboardPages = [
       { name: "Overview", number: "01" },
       { name: "Testimonials", number: "02" },
       { name: "LinkedIn Contributions", number: "03" },
       { name: "Referrals", number: "04" },
       { name: "Campus Ambassador", number: "05" },
-      { name: "My Submissions", number: "06" },
+      { name: "My Submissions", number: "06" }, 
       { name: "My Profile", number: "07" },
     ];
 
@@ -563,13 +1199,13 @@ const submitLinkedInContribution = async (
       "Testimonials": "Share your experience and tell your ZenV story.",
       "LinkedIn Contributions": "Submit your LinkedIn contributions.",
       "Referrals": "Refer students who may be a good fit for ZenV.",
-      "Campus Ambassador": "Register your interest in representing ZenV on campus.",
+      "Campus Ambassador": "Apply to represent ZenV at your college and build your campus community.",
       "My Submissions": "Review your contributions and their approval status.",
       "My Profile": "View and manage your student profile.",
     };
 
     return (
-      <main className="student-dashboard">
+      <main className={`student-dashboard ${activeDashboardPage === "Overview" ? "peach-overview-shell" : ""}`}>
         <aside className="dashboard-sidebar">
           <a className="dashboard-logo" href="#home">
             zen<span>V</span><i>.</i>
@@ -586,12 +1222,22 @@ const submitLinkedInContribution = async (
                 }`}
                 onClick={() => {
   setActiveDashboardPage(page.name);
-
+  
   if (page.name === "My Profile") {
     void loadProfile();
   }
+  if (page.name === "Referrals") {
+    void loadReferrals();
+  }
+  if (page.name === "My Submissions") {
+    void loadMySubmissions();
+  }
+  if (page.name === "Campus Ambassador") {
+    void loadCampusAmbassadorApplication();
+  }
 }}
               >
+                <span className="nav-icon" aria-hidden="true">{({ Overview: "⌂", Testimonials: "✎", "LinkedIn Contributions": "↗", Referrals: "♧", "Campus Ambassador": "✦", "My Submissions": "≡", "My Profile": "◉" } as Record<string, string>)[page.name]}</span>
                 <span className="nav-number">{page.number}</span>
                 <span>{page.name}</span>
               </button>
@@ -619,118 +1265,66 @@ const submitLinkedInContribution = async (
         </aside>
 
         <section className="dashboard-content">
-          <header className="dashboard-topbar">
-            <div>
-              <span className="section-kicker">ZENV / STUDENT PILOT</span>
-              <p>Student workspace</p>
-            </div>
-            <span className="dashboard-account-status">
-              <span className="status-dot" />
-              Email verified
-            </span>
+          <header className={`dashboard-topbar ${activeDashboardPage === "Overview" ? "overview-topbar" : ""}`}>
+            {activeDashboardPage === "Overview" ? (
+              <>
+                <label className="overview-search"><span aria-hidden="true">⌕</span><input aria-label="Search your recent activity" placeholder="Search your activity" value={overviewSearch} onChange={(event) => setOverviewSearch(event.target.value)} /><kbd>/</kbd></label>
+                <button className="overview-account-button" type="button" onClick={() => { setActiveDashboardPage("My Profile"); void loadProfile(); }} aria-label={`Open profile for ${signupData.name || "student"}`}>
+                  <span>{(signupData.name || "S").trim().charAt(0).toUpperCase()}</span><span className="overview-account-copy"><strong>{signupData.name || "Student"}</strong><small>Student account</small></span><span className="overview-account-chevron" aria-hidden="true">⌄</span>
+                </button>
+              </>
+            ) : (
+              <><div><span className="section-kicker">ZENV / STUDENT PILOT</span><p>Student workspace</p></div><span className="dashboard-account-status"><span className="status-dot" />Email verified</span></>
+            )}
           </header>
 
           {activeDashboardPage === "Overview" ? (
-
-<>
+            <>
   <section className="overview-hero">
     <div className="overview-hero-content">
-      <div className="section-kicker">/ ZENV STUDENT COMMUNITY</div>
-      <h1>
-        Welcome to your
-        <br />
-        <span>student community.</span>
-      </h1>
-      <p>Connect. Contribute. Grow.</p>
-      <button
-        className="overview-hero-button"
-        onClick={() => setActiveDashboardPage("Testimonials")}
-      >
-        Explore Contributions <span>→</span>
-      </button>
+      <div className="overview-hero-kicker"><span /> YOUR ZENV SPACE</div>
+      <p className="overview-greeting">A good day to grow.</p>
+      <h1>Welcome back,<br /><span>{signupData.name.trim().split(/\s+/)[0] || "there"}.</span></h1>
+      <p className="overview-hero-description">Your ideas, connections and experiences help shape what comes next.</p>
+      <button className="overview-hero-button" onClick={() => { setActiveDashboardPage("Campus Ambassador"); void loadCampusAmbassadorApplication(); }}>Explore opportunities <span aria-hidden="true">↗</span></button>
     </div>
-    <div className="overview-hero-caption">TOGETHER, WE GROW</div>
+    <div className="overview-hero-art" aria-hidden="true"><span className="overview-art-orbit orbit-one"/><span className="overview-art-orbit orbit-two"/><span className="overview-art-sun"/><span className="overview-art-leaf leaf-one"/><span className="overview-art-leaf leaf-two"/><span className="overview-art-stem"/><span className="overview-art-caption">GROW AT YOUR OWN PACE</span></div>
   </section>
 
-  <section className="overview-contributions">
-    <div className="overview-heading">
-      <div>
-        <div className="section-kicker">/ QUICK ACCESS</div>
-        <h2>Make your mark.</h2>
+  <section className="overview-stat-grid" aria-label="Your activity at a glance">
+    <article className="overview-stat-card"><span className="overview-stat-icon stat-icon-peach">↗</span><span className="overview-stat-label">Total submissions</span><strong>{mySubmissionsLoading ? "—" : contributionSubmissions.length}</strong><small>Contributions shared</small></article>
+    <article className="overview-stat-card"><span className="overview-stat-icon stat-icon-rose">♧</span><span className="overview-stat-label">Referrals sent</span><strong>{referralDetails ? referralDetails.statistics.total : "—"}</strong><small>{referralDetails ? `${referralDetails.statistics.verified} verified` : referralError ? "Could not load referrals" : "Your growing network"}</small></article>
+    <article className="overview-stat-card"><span className="overview-stat-icon stat-icon-cream">✎</span><span className="overview-stat-label">Testimonials</span><strong>{mySubmissionsLoading ? "—" : testimonialCount}</strong><small>Stories you have shared</small></article>
+    <article className="overview-stat-card overview-ambassador-stat"><span className="overview-stat-icon stat-icon-cocoa">✦</span><span className="overview-stat-label">Campus Ambassador</span><strong className="overview-ambassador-value">{ambassadorSubmission?.statusLabel ?? (mySubmissionsLoading ? "Loading" : "Not applied")}</strong><small>{ambassadorSubmission ? "Application status" : "Your campus, your impact"}</small></article>
+  </section>
+
+  <section className="overview-main-grid">
+    <article className="overview-panel overview-activity-panel">
+      <div className="overview-section-heading"><div><span className="overview-eyebrow">YOUR JOURNEY</span><h2>Activity overview</h2></div><span className="overview-period">Last 6 months</span></div>
+      {mySubmissionsLoading ? <p className="overview-loading">Loading your activity…</p> : <div className="overview-chart" role="img" aria-label={`Monthly activity for the last six months: ${activityMonths.map((month) => `${month.label} ${month.count}`).join(", ")}`}>
+        {activityMonths.map((month) => <div className="overview-chart-column" key={`${month.label}-${month.count}`}><span className="overview-chart-count">{month.count || ""}</span><div className="overview-chart-track"><span style={{ height: `${month.count ? Math.max(12, month.count / maxActivity * 100) : 3}%` }} /></div><small>{month.label}</small></div>)}
+      </div>}
+      <p className="overview-chart-caption">Submitted contributions and referral activity by month.</p>
+    </article>
+
+    <article className="overview-panel overview-actions-panel">
+      <div className="overview-section-heading"><div><span className="overview-eyebrow">GET INVOLVED</span><h2>Quick actions</h2></div></div>
+      <div className="overview-quick-actions">
+        <button type="button" onClick={() => setActiveDashboardPage("Testimonials")}><span className="quick-action-mark mark-peach">✎</span><span><strong>Submit testimonial</strong><small>Share your story</small></span><b aria-hidden="true">↗</b></button>
+        <button type="button" onClick={() => setActiveDashboardPage("LinkedIn Contributions")}><span className="quick-action-mark mark-rose">↗</span><span><strong>Share LinkedIn contribution</strong><small>Show what you are building</small></span><b aria-hidden="true">↗</b></button>
+        <button type="button" onClick={() => { setActiveDashboardPage("Referrals"); void loadReferrals(); }}><span className="quick-action-mark mark-ivory">♧</span><span><strong>Send a referral</strong><small>Invite a friend to ZenV</small></span><b aria-hidden="true">↗</b></button>
+        <button type="button" onClick={() => { setActiveDashboardPage("Campus Ambassador"); void loadCampusAmbassadorApplication(); }}><span className="quick-action-mark mark-cocoa">✦</span><span><strong>Apply as ambassador</strong><small>Represent your campus</small></span><b aria-hidden="true">↗</b></button>
       </div>
-      <p>Be a part of something bigger at ZenV.</p>
-    </div>
-
-    <div className="overview-photo-grid">
-      <button
-        className="overview-photo-card testimonial-photo"
-        onClick={() => setActiveDashboardPage("Testimonials")}
-      >
-        <span className="photo-card-number">01 / YOUR STORY</span>
-        <span className="photo-card-content">
-          <strong>Testimonials</strong>
-          <span>Share your journey and inspire others.</span>
-          <b>Contribute →</b>
-        </span>
-      </button>
-
-      <button
-        className="overview-photo-card linkedin-photo"
-        onClick={() => setActiveDashboardPage("LinkedIn Contributions")}
-      >
-        <span className="photo-card-number">02 / YOUR VOICE</span>
-        <span className="photo-card-content">
-          <strong>LinkedIn</strong>
-          <span>Showcase your professional side.</span>
-          <b>Contribute →</b>
-        </span>
-      </button>
-
-      <button
-        className="overview-photo-card referral-photo"
-        onClick={() => setActiveDashboardPage("Referrals")}
-      >
-        <span className="photo-card-number">03 / YOUR NETWORK</span>
-        <span className="photo-card-content">
-          <strong>Referrals</strong>
-          <span>Help your peers discover opportunities.</span>
-          <b>Refer someone →</b>
-        </span>
-      </button>
-
-      <button
-        className="overview-photo-card ambassador-photo"
-        onClick={() => setActiveDashboardPage("Campus Ambassador")}
-      >
-        <span className="photo-card-number">04 / YOUR COMMUNITY</span>
-        <span className="photo-card-content">
-          <strong>Campus Ambassador</strong>
-          <span>Represent, engage and lead on campus.</span>
-          <b>Explore →</b>
-        </span>
-      </button>
-    </div>
+    </article>
   </section>
 
-  <section className="overview-bottom-panels">
-    <div className="overview-account-panel">
-      <div className="section-kicker">/ ACCOUNT STATUS</div>
-      <h3>Your account is verified.</h3>
-      <p>Your ZenV Student Pilot workspace is ready for your contributions.</p>
-    </div>
-
-    <div className="overview-impact-panel">
-      <div>
-        <div className="section-kicker">/ YOUR NEXT STEP</div>
-        <h3>Grow your impact.</h3>
-        <p>Contribute, connect and be part of the ZenV community.</p>
-      </div>
-      <button onClick={() => setActiveDashboardPage("My Profile")}>
-        View Profile →
-      </button>
-    </div>
+  <section className="overview-panel overview-recent-panel">
+    <div className="overview-section-heading"><div><span className="overview-eyebrow">KEEP TRACK</span><h2>Recent submissions</h2></div><button type="button" className="overview-view-all" onClick={() => { setActiveDashboardPage("My Submissions"); void loadMySubmissions(); }}>View all <span aria-hidden="true">↗</span></button></div>
+    {mySubmissionsLoading ? <p className="overview-loading">Loading recent activity…</p> : mySubmissionsError ? <div className="overview-recent-message"><span>{mySubmissionsError}</span><button type="button" onClick={loadOverviewData}>Try again</button></div> : recentOverviewSubmissions.length ? (
+      <div className="overview-recent-list">{recentOverviewSubmissions.map((submission) => <article className="overview-recent-row" key={submission.id}><span className="overview-recent-mark" aria-hidden="true">{submission.type === "Referral" ? "♧" : submission.type === "Testimonial" ? "✎" : submission.type === "Campus Ambassador" ? "✦" : "↗"}</span><span className="overview-recent-copy"><strong>{submission.title}</strong><small>{submission.type} · {new Date(submission.submittedAt).toLocaleDateString()}</small></span><span className={`overview-recent-status status-${submission.status.replace(/[^a-z0-9]+/g, "-")}`}>{submission.statusLabel}</span></article>)}</div>
+    ) : <p className="overview-loading">{overviewSearchTerm ? "No recent records match your search." : "Your recent contributions and referral activity will appear here."}</p>}
   </section>
-          </>
+</>
           ) : activeDashboardPage === "Testimonials" ? (
             <section className="testimonial-workspace">
               <div className="section-kicker">/ YOUR JOURNEY · YOUR STORY</div>
@@ -740,74 +1334,195 @@ const submitLinkedInContribution = async (
                 testimonial about your own experience.
               </p>
 
-              <div className="testimonial-form-card">
-                <div className="section-kicker">/ YOUR TESTIMONIAL</div>
-                <h2>Tell your story</h2>
-                <p>Complete both fields to submit your testimonial for review.</p>
+   <div className="testimonial-layout">
+  <div className="testimonial-form-card">
+    <div className="section-kicker">/ YOUR TESTIMONIAL</div>
+    <h2>Share your ZenV experience.</h2>
+    <p className="testimonial-card-intro">
+      Every experience has a story. Tell us yours and share your journey
+      with the ZenV community.
+    </p>
 
-                <form onSubmit={submitTestimonial}>
-                  <label htmlFor="testimonial-experience">
-                    Describe your experience *
-                  </label>
-                  <textarea
-                    id="testimonial-experience"
-                    value={testimonialExperience}
-                    onChange={(event) =>
-                      setTestimonialExperience(event.target.value)
-                    }
-                    placeholder="What did you learn? What was your experience like?"
-                    minLength={20}
-                    maxLength={3000}
-                    rows={7}
-                    required
-                  />
+    <form onSubmit={submitTestimonial}>
+      <label htmlFor="testimonial-experience">
+        Your experience *
+      </label>
 
-                  <label htmlFor="testimonial-video">
-                    Video testimonial link *
-                  </label>
-                  <input
-                    id="testimonial-video"
-                    type="url"
-                    value={testimonialVideoUrl}
-                    onChange={(event) =>
-                      setTestimonialVideoUrl(event.target.value)
-                    }
-                    placeholder="Paste your Google Drive or Dropbox link"
-                    maxLength={2000}
-                    required
-                  />
+      <textarea
+        id="testimonial-experience"
+        value={testimonialExperience}
+        onChange={(event) =>
+          setTestimonialExperience(event.target.value)
+        }
+        placeholder="What did you learn? What challenges did you overcome? How was your experience?"
+        minLength={20}
+        maxLength={3000}
+        rows={6}
+        required
+      />
 
-                  <label className="linkedin-consent">
-                    <input
-                      type="checkbox"
-                      checked={testimonialConsent}
-                      onChange={(event) =>
-                        setTestimonialConsent(event.target.checked)
-                      }
-                    />
-                    <span>
-                      I confirm this is my own testimonial and give ZenV
-                      permission to review it for the Student Pilot program. *
-                    </span>
-                  </label>
+      <div className="testimonial-field-heading">
+        <label>Share your video *</label>
+        <span>Choose your preferred method</span>
+      </div>
 
-                  {testimonialError && (
-                    <p className="form-error">{testimonialError}</p>
-                  )}
+      <div className="testimonial-method-switch">
+        <button
+          type="button"
+          className={testimonialMethod === "upload" ? "active" : ""}
+          onClick={() => setTestimonialMethod("upload")}
+        >
+          <span>01</span> Upload video
+        </button>
 
-                  {testimonialSuccess && (
-                    <p className="form-success">{testimonialSuccess}</p>
-                  )}
+        <button
+          type="button"
+          className={testimonialMethod === "link" ? "active" : ""}
+          onClick={() => setTestimonialMethod("link")}
+        >
+          <span>02</span> Video link
+        </button>
+      </div>
 
-                  <button
-                    type="submit"
-                    className="testimonial-submit-button"
-                    disabled={testimonialBusy}
-                  >
-                    {testimonialBusy ? "Submitting..." : "Submit testimonial"}
-                  </button>
-                </form>
-              </div>
+      {testimonialMethod === "upload" ? (
+        <div className="testimonial-upload-section">
+          <label className="testimonial-upload-zone">
+            <input
+              type="file"
+              accept="video/*"
+              onChange={(event) =>
+                setTestimonialVideoFile(event.target.files?.[0] ?? null)
+              }
+              required
+            />
+            <span className="testimonial-upload-icon">↑</span>
+            <strong>
+              {testimonialVideoFile
+                ? testimonialVideoFile.name
+                : "Choose your testimonial video"}
+            </strong>
+            <span>Click here to browse files from your device</span>
+            <small>Video files only</small>
+          </label>
+
+          {testimonialVideoPreview && (
+            <div className="testimonial-video-preview">
+              <video
+                src={testimonialVideoPreview}
+                controls
+                width="100%"
+              />
+              <span>VIDEO PREVIEW</span>
+            </div>
+          )}
+
+          <label className="testimonial-field-label">
+            Consent screenshot *
+          </label>
+
+          <label className="testimonial-consent-upload">
+            <input
+              type="file"
+              accept="image/*"
+              onChange={(event) =>
+                setTestimonialConsentFile(event.target.files?.[0] ?? null)
+              }
+              required
+            />
+            <span className="testimonial-consent-icon">+</span>
+            <span>
+              <strong>
+                {testimonialConsentFile
+                  ? testimonialConsentFile.name
+                  : "Upload consent evidence"}
+              </strong>
+              <small>Select a screenshot from your device</small>
+            </span>
+          </label>
+        </div>
+      ) : (
+        <div className="testimonial-link-section">
+          <label htmlFor="testimonial-video">
+            Video testimonial link *
+          </label>
+          <input
+            id="testimonial-video"
+            type="url"
+            value={testimonialVideoUrl}
+            onChange={(event) =>
+              setTestimonialVideoUrl(event.target.value)
+            }
+            placeholder="https://drive.google.com/..."
+            maxLength={2000}
+            required
+          />
+          <small>
+            Paste a shareable Google Drive or Dropbox video link.
+          </small>
+        </div>
+      )}
+
+      <div className="testimonial-consent-box">
+        <label className="linkedin-consent">
+          <input
+            type="checkbox"
+            checked={testimonialConsent}
+            onChange={(event) =>
+              setTestimonialConsent(event.target.checked)
+            }
+          />
+          <span>
+            I confirm this is my own testimonial and give ZenV
+            permission to review it for the Student Pilot program. *
+          </span>
+        </label>
+      </div>
+
+      {testimonialError && (
+        <p className="form-error">{testimonialError}</p>
+      )}
+
+      {testimonialSuccess && (
+        <p className="form-success">{testimonialSuccess}</p>
+      )}
+
+      <button
+        type="submit"
+        className="testimonial-submit-button"
+        disabled={testimonialBusy}
+      >
+        {testimonialBusy ? "Submitting..." : "Submit testimonial →"}
+      </button>
+
+      <p className="testimonial-submit-note">
+        Your submission will be sent for admin review.
+      </p>
+    </form>
+  </div>
+
+  <aside className="testimonial-guidance-card">
+    <div className="section-kicker">/ YOUR CONTRIBUTION</div>
+    <div className="testimonial-guidance-art">
+      <span>ZEN V</span>
+      <strong>Your journey.<br />Your story.</strong>
+      <p>Real experiences help build a stronger community.</p>
+    </div>
+
+    <h3>Before you submit</h3>
+    <ul>
+      <li>Share your genuine ZenV experience.</li>
+      <li>Make sure your video is accessible.</li>
+      <li>Upload your consent screenshot when uploading a video file.</li>
+      <li>Submit only content that belongs to you.</li>
+    </ul>
+
+    <div className="testimonial-review-status">
+      <span>REVIEW STATUS</span>
+      <strong>Pending review</strong>
+      <p>Our team will review your submission before approval.</p>
+    </div>
+  </aside>
+</div>
             </section>
           ) : activeDashboardPage === "LinkedIn Contributions" ? (
   <section className="linkedin-workspace">
@@ -896,147 +1611,278 @@ const submitLinkedInContribution = async (
     </div>
   </section>
 
+          ) : activeDashboardPage === "Campus Ambassador" ? (
+  <section className="campus-ambassador-page">
+    <div className="section-kicker">/ YOUR COMMUNITY</div>
+    <h1>Become a ZenV Campus Ambassador</h1>
+    <p className="campus-ambassador-intro">Represent ZenV at your college, connect with students and help build a growing community.</p>
+    {ambassadorLoading ? <div className="campus-ambassador-message">Loading your application...</div> : ambassadorError && !ambassadorData ? (
+      <div className="campus-ambassador-alert" role="alert"><p>{ambassadorError}</p><button type="button" onClick={() => void loadCampusAmbassadorApplication()}>Try again</button></div>
+    ) : ambassadorData ? (
+      <>
+        {ambassadorSuccess && <p className="campus-ambassador-success" role="status">{ambassadorSuccess}</p>}
+        {ambassadorError && <p className="campus-ambassador-error" role="alert">{ambassadorError}</p>}
+        {ambassadorData.application && <div className={`campus-ambassador-status status-${ambassadorData.application.status}`}><span>Application status</span><strong>{ambassadorData.application.status.replace(/[_-]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())}</strong>{ambassadorData.application.reviewedAt && <small>Reviewed {new Date(ambassadorData.application.reviewedAt).toLocaleDateString()}</small>}</div>}
+        {!ambassadorData.application && <div className="campus-ambassador-status status-new"><strong>You have not applied yet.</strong><span>Complete the application below to tell us about your interest.</span></div>}
+        <form className="campus-ambassador-form" onSubmit={submitCampusAmbassadorApplication}>
+          <section className="campus-ambassador-card">
+            <h2>Your student details</h2><p>These details come from your ZenV profile.</p>
+            <div className="campus-ambassador-profile-grid">
+              <label>Full name<input value={ambassadorData.student.name} readOnly /></label>
+              <label>Email<input value={ambassadorData.student.email} readOnly /></label>
+              <label>College<input value={ambassadorData.student.college ?? "Not added to profile"} readOnly /></label>
+              <label>Branch<input value={ambassadorData.student.branch ?? "Not added to profile"} readOnly /></label>
+              <label>Current academic year<input value={ambassadorData.student.currentYear ? `Year ${ambassadorData.student.currentYear}` : "Not added to profile"} readOnly /></label>
+            </div>
+          </section>
+          <section className="campus-ambassador-card campus-ambassador-questions">
+            <h2>Your application</h2>
+            {ambassadorData.application && ambassadorData.application.status !== "pending" && <p>This application has been reviewed and can no longer be edited.</p>}
+            <label>Why do you want to become a ZenV Campus Ambassador?<textarea value={ambassadorMotivation} onChange={(event) => setAmbassadorMotivation(event.target.value)} minLength={20} maxLength={3000} rows={5} required disabled={!!ambassadorData.application && ambassadorData.application.status !== "pending"} /></label>
+            <label>How would you promote ZenV in your college?<textarea value={ambassadorPromotionPlan} onChange={(event) => setAmbassadorPromotionPlan(event.target.value)} minLength={20} maxLength={3000} rows={5} required disabled={!!ambassadorData.application && ambassadorData.application.status !== "pending"} /></label>
+            <fieldset disabled={!!ambassadorData.application && ambassadorData.application.status !== "pending"}><legend>Have you participated in organizing college events or activities?</legend><label className="campus-ambassador-radio"><input type="radio" name="ambassador-events" checked={ambassadorOrganizedEvents === true} onChange={() => setAmbassadorOrganizedEvents(true)} required /> Yes</label><label className="campus-ambassador-radio"><input type="radio" name="ambassador-events" checked={ambassadorOrganizedEvents === false} onChange={() => setAmbassadorOrganizedEvents(false)} /> No</label></fieldset>
+            <label>LinkedIn profile URL (optional)<input type="url" value={ambassadorLinkedinUrl} onChange={(event) => setAmbassadorLinkedinUrl(event.target.value)} placeholder="https://www.linkedin.com/in/your-name" disabled={!!ambassadorData.application && ambassadorData.application.status !== "pending"} /></label>
+            <label className="campus-ambassador-agreement"><input type="checkbox" checked={ambassadorAgreement} onChange={(event) => setAmbassadorAgreement(event.target.checked)} required disabled={!!ambassadorData.application && ambassadorData.application.status !== "pending"} /><span>I agree to take responsibility for representing ZenV professionally and following the Campus Ambassador program guidelines.</span></label>
+            {(!ambassadorData.application || ambassadorData.application.status === "pending") && <button className="campus-ambassador-submit" type="submit" disabled={ambassadorSaving}>{ambassadorSaving ? "Saving application..." : ambassadorData.application ? "Update Application" : "Submit Application"}</button>}
+          </section>
+        </form>
+      </>
+    ) : null}
+  </section>
+          ) : activeDashboardPage === "My Submissions" ? (
+  <section className="my-submissions-page">
+    <div className="section-kicker">/ YOUR CONTRIBUTIONS</div>
+    <div className="my-submissions-heading">
+      <div><h1>My Submissions</h1><p>All contribution and referral activity linked to your account.</p></div>
+      <button type="button" className="submissions-refresh-button" onClick={() => void loadMySubmissions()} disabled={mySubmissionsLoading}>
+        {mySubmissionsLoading ? "Refreshing..." : "Refresh"}
+      </button>
+    </div>
+
+    <div className="submissions-filters">
+      <label>Type
+        <select value={submissionTypeFilter} onChange={(event) => setSubmissionTypeFilter(event.target.value)}>
+          <option value="all">All types</option>
+          {submissionTypes.map((type) => <option key={type} value={type}>{type}</option>)}
+        </select>
+      </label>
+      <label>Status
+        <select value={submissionStatusFilter} onChange={(event) => setSubmissionStatusFilter(event.target.value)}>
+          <option value="all">All statuses</option>
+          {submissionStatuses.map(([status, label]) => <option key={status} value={status}>{label}</option>)}
+        </select>
+      </label>
+      <span className="submissions-count">{visibleSubmissions.length} {visibleSubmissions.length === 1 ? "record" : "records"}</span>
+    </div>
+
+    {mySubmissionsLoading ? (
+      <p className="submissions-message">Loading your submissions...</p>
+    ) : mySubmissionsError ? (
+      <div className="submissions-error" role="alert">
+        <p>{mySubmissionsError}</p>
+        <button type="button" onClick={() => void loadMySubmissions()}>Try again</button>
+      </div>
+    ) : visibleSubmissions.length === 0 ? (
+      <div className="submissions-empty-state">
+        <span aria-hidden="true">↗</span>
+        <h2>{mySubmissions.length === 0 ? "Nothing here yet" : "No matching records"}</h2>
+        <p>{mySubmissions.length === 0
+          ? "Successful testimonials, LinkedIn contributions, Campus Ambassador applications, and referral activity will appear here."
+          : "Change or clear the filters to see your other records."}</p>
+        {mySubmissions.length > 0 && <button type="button" onClick={() => { setSubmissionTypeFilter("all"); setSubmissionStatusFilter("all"); }}>Clear filters</button>}
+      </div>
+    ) : (
+      <div className="student-submission-list">
+        {visibleSubmissions.map((submission) => (
+          <article className="student-submission-card" key={submission.id}>
+            <div className="student-submission-card-top">
+              <span className="student-submission-type">{submission.type}</span>
+              <span className={`student-submission-status status-${submission.status.replace(/[^a-z0-9]+/g, "-")}`}>
+                {submission.statusLabel}
+              </span>
+            </div>
+            <h2>{submission.title}</h2>
+            {submission.description
+              ? <p className="student-submission-description">{submission.description}</p>
+              : submission.type === "LinkedIn Contribution" && <p className="student-submission-description">No description provided.</p>}
+            {submission.url && <a className="student-submission-link" href={submission.url} target="_blank" rel="noreferrer">View submission <span aria-hidden="true">↗</span></a>}
+            <div className="student-submission-meta">
+              <span>Submitted {new Date(submission.submittedAt).toLocaleString()}</span>
+              {submission.reviewedAt && <span>Reviewed {new Date(submission.reviewedAt).toLocaleString()}</span>}
+            </div>
+            {submission.adminNote && <div className="student-submission-note"><strong>Review note</strong><p>{submission.adminNote}</p></div>}
+          </article>
+        ))}
+      </div>
+    )}
+  </section>
+
+) : activeDashboardPage === "Referrals" ? (
+  <section className="referrals-page">
+    <div className="section-kicker">/ YOUR NETWORK</div>
+    <h1>Referrals</h1>
+    <p>Invite friends to discover the ZenV Student Pilot.</p>
+
+    {referralLoading ? (
+      <div className="referral-message">Loading your referral details...</div>
+    ) : referralError ? (
+      <div className="referral-error-panel" role="alert">
+        <p>{referralError}</p>
+        <button type="button" onClick={() => void loadReferrals()}>Try again</button>
+      </div>
+    ) : referralDetails ? (
+      <>
+        <article className="referral-code-card">
+          <div>
+            <span className="referral-eyebrow">MY REFERRAL CODE</span>
+            <strong className="referral-code-value">{referralDetails.referralCode}</strong>
+            <p>Share your code with a friend when they sign up.</p>
+          </div>
+          <div className="referral-code-actions">
+            <button type="button" className="referral-copy-button" onClick={() => void copyReferralCode()}>Copy Code</button>
+            <button type="button" className="referral-share-button" onClick={() => void shareReferralCode()}>Share</button>
+          </div>
+          {referralFeedback && <span className="referral-feedback" role="status">{referralFeedback}</span>}
+        </article>
+
+        <div className="referral-stat-grid" aria-label="Referral statistics">
+          <article className="referral-stat-card"><span>Total referrals</span><strong>{referralDetails.statistics.total}</strong></article>
+          <article className="referral-stat-card"><span>Verified referrals</span><strong>{referralDetails.statistics.verified}</strong></article>
+          <article className="referral-stat-card"><span>Pending email verification</span><strong>{referralDetails.statistics.pendingVerification}</strong></article>
+        </div>
+
+        <article className="referral-history-card">
+          <div className="referral-history-heading">
+            <div><h2>Referral History</h2><p>Students who joined with your code.</p></div>
+          </div>
+          {referralDetails.referrals.length === 0 ? (
+            <div className="referral-empty-state">
+              <span aria-hidden="true">↗</span>
+              <h3>Your network starts here</h3>
+              <p>Copy your referral code or share it with friends. Their signups will appear here.</p>
+            </div>
+          ) : (
+            <div className="referral-table-wrap">
+              <table className="referral-table">
+                <thead><tr><th>Student</th><th>Signup date</th><th>Email verification</th></tr></thead>
+                <tbody>{referralDetails.referrals.map((referral, index) => (
+                  <tr key={`${referral.signedUpAt}-${index}`}>
+                    <td><span className="referral-student-avatar">{referral.name.trim().charAt(0).toUpperCase() || "S"}</span>{referral.name}</td>
+                    <td>{new Date(referral.signedUpAt).toLocaleDateString()}</td>
+                    <td><span className={`referral-status ${referral.status}`}>{referral.status === "verified" ? "Verified" : "Pending"}</span></td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
+          )}
+        </article>
+      </>
+    ) : null}
+  </section>
+
 ) : activeDashboardPage === "My Profile" ? (
   <section className="profile-page">
     <div className="section-kicker">/ STUDENT WORKSPACE</div>
     <h1>My Profile</h1>
-    <p>Manage your personal, academic and professional details.</p>
+    <p>{profileOverview ? "Your student profile and professional details." : "Build your student profile one step at a time."}</p>
+    {profileError && <p className="profile-error" role="alert">{profileError}</p>}
 
     {profileLoading ? (
-      <p>Loading your profile...</p>
+      <p className="profile-loading">Loading your profile...</p>
+    ) : profileOverview ? (
+      <div className="profile-overview">
+        <article className="profile-hero">
+          {profile.profileImageUrl ? (
+            <img className="profile-avatar" src={profile.profileImageUrl} alt="" />
+          ) : (
+            <div className="profile-avatar profile-avatar-initials" aria-hidden="true">
+              {(profile.name || "S").trim().charAt(0).toUpperCase()}
+            </div>
+          )}
+          <div className="profile-hero-copy">
+            <h2>{profile.name || "Student"}</h2>
+            <p className="profile-headline">
+              {[profile.degree, profile.branch, profile.college].filter(Boolean).join(" · ") || "ZenV Student"}
+            </p>
+            <p className="profile-location">
+              {[profile.state, profile.country].filter(Boolean).join(", ") || "Location not added"}
+            </p>
+          </div>
+          <button className="profile-edit-button" type="button" onClick={editProfile}>Edit Profile</button>
+        </article>
+
+        <div className="profile-overview-grid">
+          <article className="profile-overview-card">
+            <h3>Personal Details</h3>
+            <dl className="profile-detail-list">
+              <div><dt>Full name</dt><dd>{profile.name || "—"}</dd></div>
+              <div><dt>Email address</dt><dd>{profile.email || "—"}</dd></div>
+              <div><dt>Phone number</dt><dd>{profile.phone || "—"}</dd></div>
+              <div><dt>Location</dt><dd>{[profile.state, profile.country].filter(Boolean).join(", ") || "—"}</dd></div>
+            </dl>
+          </article>
+          <article className="profile-overview-card">
+            <h3>Academic Details</h3>
+            <dl className="profile-detail-list">
+              <div><dt>College</dt><dd>{profile.college || "—"}</dd></div>
+              <div><dt>Branch</dt><dd>{profile.branch || "—"}</dd></div>
+              <div><dt>Degree</dt><dd>{profile.degree || "—"}</dd></div>
+              <div><dt>Current year</dt><dd>{profile.currentYear ? `Year ${profile.currentYear}` : "—"}</dd></div>
+              <div><dt>Graduation year</dt><dd>{profile.graduationYear || "—"}</dd></div>
+            </dl>
+          </article>
+          <article className="profile-overview-card profile-professional-card">
+            <h3>Professional Details</h3>
+            <div className="profile-social-links">
+              {profile.linkedinUrl && <a href={profile.linkedinUrl} target="_blank" rel="noreferrer">LinkedIn profile <span aria-hidden="true">↗</span></a>}
+              {profile.githubUrl && <a href={profile.githubUrl} target="_blank" rel="noreferrer">GitHub profile <span aria-hidden="true">↗</span></a>}
+              {!profile.linkedinUrl && !profile.githubUrl && <span className="profile-empty">Add your professional links to share them here.</span>}
+            </div>
+            <h4>Skills</h4>
+            <div className="profile-skill-tags">
+              {profile.skills.split(/[,\n]/).map((skill) => skill.trim()).filter(Boolean).map((skill) => <span className="profile-skill-tag" key={skill}>{skill}</span>)}
+              {!profile.skills.trim() && <span className="profile-empty">No skills added yet.</span>}
+            </div>
+          </article>
+        </div>
+      </div>
     ) : (
       <form className="profile-form" onSubmit={saveProfile}>
-        <div className="profile-section">
+        <div className="profile-progress" aria-label={`Step ${profileStep + 1} of 3`}>
+          <div className="profile-progress-heading"><span>Profile completion</span><strong>Step {profileStep + 1} of 3</strong></div>
+          <div className="profile-progress-track"><span style={{ width: `${((profileStep + 1) / 3) * 100}%` }} /></div>
+          <div className="profile-step-labels"><span className={profileStep === 0 ? "active" : ""}>Personal Details</span><span className={profileStep === 1 ? "active" : ""}>Academic Details</span><span className={profileStep === 2 ? "active" : ""}>Professional Details</span></div>
+        </div>
+
+        {profileStep === 0 && <div className="profile-section">
           <h3>Personal Details</h3>
+          <div className="profile-field"><label htmlFor="profile-name">Full Name</label><input id="profile-name" value={profile.name} onChange={(event) => setProfile({ ...profile, name: event.target.value })} autoComplete="name" required /></div>
+          <div className="profile-field"><label htmlFor="profile-email">Email Address</label><input id="profile-email" type="email" value={profile.email} readOnly /></div>
+          <div className="profile-field"><label htmlFor="profile-phone">Phone Number</label><input id="profile-phone" type="tel" value={profile.phone} onChange={(event) => setProfile({ ...profile, phone: event.target.value })} placeholder="Enter phone number" /></div>
+          <div className="profile-field"><label htmlFor="profile-country">Country</label><input id="profile-country" value={profile.country} onChange={(event) => setProfile({ ...profile, country: event.target.value })} placeholder="Enter country" /></div>
+          <div className="profile-field"><label htmlFor="profile-state">State</label><input id="profile-state" value={profile.state} onChange={(event) => setProfile({ ...profile, state: event.target.value })} placeholder="Enter state" /></div>
+        </div>}
 
-          <label>Full Name</label>
-          <input value={profile.name} readOnly />
-
-          <label>Email Address</label>
-          <input value={profile.email} readOnly />
-
-          <label>Phone Number</label>
-          <input
-            value={profile.phone}
-            onChange={(event) =>
-              setProfile({ ...profile, phone: event.target.value })
-            }
-            placeholder="Enter phone number"
-          />
-
-          <label>Country</label>
-          <input
-            value={profile.country}
-            onChange={(event) =>
-              setProfile({ ...profile, country: event.target.value })
-            }
-            placeholder="Enter country"
-          />
-
-          <label>State</label>
-          <input
-            value={profile.state}
-            onChange={(event) =>
-              setProfile({ ...profile, state: event.target.value })
-            }
-            placeholder="Enter state"
-          />
-        </div>
-
-        <div className="profile-section">
+        {profileStep === 1 && <div className="profile-section">
           <h3>Academic Details</h3>
+          <div className="profile-field"><label htmlFor="profile-college">College</label><input id="profile-college" value={profile.college} onChange={(event) => setProfile({ ...profile, college: event.target.value })} placeholder="Enter college name" /></div>
+          <div className="profile-field"><label htmlFor="profile-branch">Branch</label><input id="profile-branch" value={profile.branch} onChange={(event) => setProfile({ ...profile, branch: event.target.value })} placeholder="e.g. CSE, ECE" /></div>
+          <div className="profile-field"><label htmlFor="profile-degree">Degree</label><input id="profile-degree" value={profile.degree} onChange={(event) => setProfile({ ...profile, degree: event.target.value })} placeholder="e.g. B.Tech" /></div>
+          <div className="profile-field"><label htmlFor="profile-year">Current Year</label><input id="profile-year" type="number" min="1" max="6" value={profile.currentYear} onChange={(event) => setProfile({ ...profile, currentYear: event.target.value })} placeholder="e.g. 3" /></div>
+          <div className="profile-field"><label htmlFor="profile-graduation">Graduation Year</label><input id="profile-graduation" type="number" min="2020" max="2100" value={profile.graduationYear} onChange={(event) => setProfile({ ...profile, graduationYear: event.target.value })} placeholder="e.g. 2028" /></div>
+        </div>}
 
-          <label>College</label>
-          <input
-            value={profile.college}
-            onChange={(event) =>
-              setProfile({ ...profile, college: event.target.value })
-            }
-            placeholder="Enter college name"
-          />
-
-          <label>Branch</label>
-          <input
-            value={profile.branch}
-            onChange={(event) =>
-              setProfile({ ...profile, branch: event.target.value })
-            }
-            placeholder="e.g. CSE, ECE"
-          />
-
-          <label>Degree</label>
-          <input
-            value={profile.degree}
-            onChange={(event) =>
-              setProfile({ ...profile, degree: event.target.value })
-            }
-            placeholder="e.g. B.Tech"
-          />
-
-          <label>Current Year</label>
-          <input
-            type="number"
-            min="1"
-            max="6"
-            value={profile.currentYear}
-            onChange={(event) =>
-              setProfile({ ...profile, currentYear: event.target.value })
-            }
-            placeholder="e.g. 3"
-          />
-
-          <label>Graduation Year</label>
-          <input
-            type="number"
-            min="2020"
-            max="2100"
-            value={profile.graduationYear}
-            onChange={(event) =>
-              setProfile({ ...profile, graduationYear: event.target.value })
-            }
-            placeholder="e.g. 2028"
-          />
-        </div>
-
-        <div className="profile-section">
+        {profileStep === 2 && <div className="profile-section">
           <h3>Professional Details</h3>
+          <div className="profile-field"><label htmlFor="profile-linkedin">LinkedIn Profile URL</label><input id="profile-linkedin" type="url" value={profile.linkedinUrl} onChange={(event) => setProfile({ ...profile, linkedinUrl: event.target.value })} placeholder="https://linkedin.com/in/..." /></div>
+          <div className="profile-field"><label htmlFor="profile-github">GitHub Profile URL</label><input id="profile-github" type="url" value={profile.githubUrl} onChange={(event) => setProfile({ ...profile, githubUrl: event.target.value })} placeholder="https://github.com/..." /></div>
+          <div className="profile-field profile-field-wide"><label htmlFor="profile-skills">Skills</label><textarea id="profile-skills" value={profile.skills} onChange={(event) => setProfile({ ...profile, skills: event.target.value })} placeholder="Enter your skills, separated by commas" /></div>
+        </div>}
 
-          <label>LinkedIn Profile URL</label>
-          <input
-            type="url"
-            value={profile.linkedinUrl}
-            onChange={(event) =>
-              setProfile({ ...profile, linkedinUrl: event.target.value })
-            }
-            placeholder="https://linkedin.com/in/..."
-          />
-
-          <label>GitHub Profile URL</label>
-          <input
-            type="url"
-            value={profile.githubUrl}
-            onChange={(event) =>
-              setProfile({ ...profile, githubUrl: event.target.value })
-            }
-            placeholder="https://github.com/..."
-          />
-
-          <label>Skills</label>
-          <textarea
-            value={profile.skills}
-            onChange={(event) =>
-              setProfile({ ...profile, skills: event.target.value })
-            }
-            placeholder="Enter your skills, separated by commas"
-          />
+        <div className="profile-form-actions">
+          <button className="profile-secondary-button" type="button" onClick={() => { setProfileError(""); setProfileStep((step) => Math.max(step - 1, 0)); }} disabled={profileStep === 0 || profileSaving}>Previous</button>
+          {profileStep < 2 ? <button className="profile-primary-button" type="button" onClick={goToNextProfileStep}>Next</button> : <button className="profile-primary-button" type="submit" disabled={profileSaving}>{profileSaving ? "Saving..." : "Save Profile"}</button>}
         </div>
-
-        {profileError && <p className="profile-error">{profileError}</p>}
-        {profileSuccess && <p className="profile-success">{profileSuccess}</p>}
-
-        <button type="submit" disabled={profileSaving}>
-          {profileSaving ? "Saving..." : "Save Profile"}
-        </button>
       </form>
     )}
   </section>
@@ -1106,7 +1952,7 @@ const submitLinkedInContribution = async (
           <span>BUILT AROUND PEOPLE / 001</span>
         </div>
 
-        <div className="hero-layout">
+        <div className="hero-layout"> 
           <div className="hero-copy">
             <motion.p
               className="eyebrow"
@@ -1357,7 +2203,7 @@ const submitLinkedInContribution = async (
 
         <div className="faq-list">
           {[
-            [
+            [ 
               "Who can participate?",
               "The pilot is designed for invited students participating in the ZenV student initiative.",
             ],
@@ -1537,6 +2383,16 @@ const submitLinkedInContribution = async (
                         updateSignup("password", event.target.value)
                       }
                     />
+                    <label htmlFor="signup-referral">Referral Code (Optional)</label>
+<input
+  id="signup-referral"
+  type="text"
+  placeholder="Enter referral code"
+  value={signupData.referralCode}
+  onChange={(event) =>
+    updateSignup("referralCode", event.target.value.toUpperCase())
+  }
+/>
 
                     <button
                       className="auth-submit"
@@ -1611,24 +2467,18 @@ const submitLinkedInContribution = async (
                     </button>
                   </form>
 
-                  <div className="google-login">
-                    <GoogleLogin
-                      onSuccess={(response) => {
-                        if (response.credential) {
-                          void loginWithGoogle(response.credential);
-                        } else {
-                          setAuthError(
-                            "Google did not return a credential."
-                          );
-                        }
-                      }}
-                      onError={() => {
-                        setAuthError(
-                          "Google sign-in failed. Please try again."
-                        );
-                      }}
-                    />
-                  </div>
+                  <ZenVGoogleLoginButton
+                    onSuccess={(response) => {
+                      if (response.credential) {
+                        void loginWithGoogle(response.credential);
+                      } else {
+                        setAuthError("Google did not return a credential.");
+                      }
+                    }}
+                    onError={() => {
+                      setAuthError("Google sign-in failed. Please try again.");
+                    }}
+                  />
 
                   <button
                     className="auth-back"
@@ -1779,6 +2629,86 @@ const submitLinkedInContribution = async (
                   </button>
                 </>
               )}
+
+{authScreen === "profile" && (
+  <>
+    <div className="auth-progress">STEP {profileStep + 1} OF 3 · OPTIONAL</div>
+
+    <h2>
+      {profileStep === 0 ? "Personal" : profileStep === 1 ? "Academic" : "Professional"}
+      <br />
+      <span>details.</span>
+    </h2>
+
+    <p>
+      {profileStep === 0
+        ? "Start with your contact and location details."
+        : profileStep === 1
+          ? "Add your current education details."
+          : "Share your professional links and skills."}
+      {" "}You can skip profile completion and finish it later from your dashboard.
+    </p>
+
+    <div className="onboarding-progress-track" aria-hidden="true">
+      <span style={{ width: `${((profileStep + 1) / 3) * 100}%` }} />
+    </div>
+
+    <form className="onboarding-profile-form" onSubmit={profileStep === 2 ? saveOnboardingProfile : (event) => { event.preventDefault(); goToNextProfileStep(); }}>
+      {profileStep === 0 && <div className="onboarding-step-fields">
+        <label htmlFor="onboarding-phone">Phone number</label>
+        <input id="onboarding-phone" type="tel" value={profile.phone} onChange={(event) => setProfile({ ...profile, phone: event.target.value })} placeholder="Enter phone number" />
+        <label htmlFor="onboarding-country">Country</label>
+        <input id="onboarding-country" value={profile.country} onChange={(event) => setProfile({ ...profile, country: event.target.value })} placeholder="Enter country" />
+        <label htmlFor="onboarding-state">State</label>
+        <input id="onboarding-state" value={profile.state} onChange={(event) => setProfile({ ...profile, state: event.target.value })} placeholder="Enter state" />
+      </div>}
+
+      {profileStep === 1 && <div className="onboarding-step-fields">
+        <label htmlFor="onboarding-college">College</label>
+        <input id="onboarding-college" value={profile.college} onChange={(event) => setProfile({ ...profile, college: event.target.value })} placeholder="Enter college name" />
+        <label htmlFor="onboarding-branch">Branch</label>
+        <input id="onboarding-branch" value={profile.branch} onChange={(event) => setProfile({ ...profile, branch: event.target.value })} placeholder="e.g. CSE, ECE" />
+        <label htmlFor="onboarding-degree">Degree</label>
+        <input id="onboarding-degree" value={profile.degree} onChange={(event) => setProfile({ ...profile, degree: event.target.value })} placeholder="e.g. B.Tech" />
+        <label htmlFor="onboarding-year">Current year</label>
+        <input id="onboarding-year" type="number" min="1" max="6" value={profile.currentYear} onChange={(event) => setProfile({ ...profile, currentYear: event.target.value })} placeholder="e.g. 3" />
+        <label htmlFor="onboarding-graduation">Graduation year</label>
+        <input id="onboarding-graduation" type="number" min="2020" max="2100" value={profile.graduationYear} onChange={(event) => setProfile({ ...profile, graduationYear: event.target.value })} placeholder="e.g. 2028" />
+      </div>}
+
+      {profileStep === 2 && <div className="onboarding-step-fields">
+        <label htmlFor="onboarding-linkedin">LinkedIn profile URL</label>
+        <input id="onboarding-linkedin" type="url" value={profile.linkedinUrl} onChange={(event) => setProfile({ ...profile, linkedinUrl: event.target.value })} placeholder="https://linkedin.com/in/..." />
+        <label htmlFor="onboarding-github">GitHub profile URL</label>
+        <input id="onboarding-github" type="url" value={profile.githubUrl} onChange={(event) => setProfile({ ...profile, githubUrl: event.target.value })} placeholder="https://github.com/..." />
+        <label htmlFor="onboarding-skills">Skills</label>
+        <textarea id="onboarding-skills" value={profile.skills} onChange={(event) => setProfile({ ...profile, skills: event.target.value })} placeholder="Enter your skills, separated by commas" rows={3} />
+      </div>}
+
+      {profileError && (
+        <p className="auth-feedback auth-error" role="alert">
+          {profileError}
+        </p>
+      )}
+
+      <div className="onboarding-step-actions">
+        {profileStep > 0 && <button className="auth-back onboarding-previous" type="button" onClick={() => { setProfileError(""); setProfileStep((step) => Math.max(step - 1, 0)); }} disabled={profileSaving}>Previous</button>}
+        {profileStep < 2
+          ? <button className="auth-submit" type="submit">Next</button>
+          : <button className="auth-submit" type="submit" disabled={profileSaving}>{profileSaving ? "Saving profile..." : "Save and Continue"}</button>}
+      </div>
+    </form>
+
+    <button
+      className="auth-back"
+      type="button"
+      onClick={skipProfileSetup}
+      disabled={profileSaving}
+    >
+      Skip for now — go to dashboard
+    </button>
+  </>
+)}
 
               {authScreen === "success" && (
                 <>

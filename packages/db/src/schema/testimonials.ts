@@ -10,7 +10,7 @@ import {
 
 import { students } from "./auth";
 
-export const testimonialSubmissions = pgTable(
+export const testimonialSubmissions = pgTable( 
   "testimonial_submissions",
   {
     id: uuid("id").defaultRandom().primaryKey(),
@@ -24,7 +24,7 @@ export const testimonialSubmissions = pgTable(
     videoUrl: varchar("video_url", { length: 2000 }).notNull(),
 
     consentGiven: boolean("consent_given").notNull(),
-
+    consentImageUrl: varchar("consent_image_url", { length: 2000 }),
     consentAt: timestamp("consent_at", {
       withTimezone: true,
     }).notNull(),
@@ -39,7 +39,7 @@ export const testimonialSubmissions = pgTable(
       withTimezone: true,
     }),
 
-    createdAt: timestamp("created_at", {
+    createdAt: timestamp("created_at", { 
       withTimezone: true,
     })
       .defaultNow()

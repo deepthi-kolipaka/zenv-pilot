@@ -6,7 +6,10 @@ import {
   timestamp,
   integer,
   boolean,
+  index,
 } from "drizzle-orm/pg-core";
+
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 
 export const students = pgTable("students", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -45,14 +48,21 @@ export const students = pgTable("students", {
 
   profileImageUrl: varchar("profile_image_url", { length: 1000 }),
 
+  // Each student gets their own unique referral code
   referralCode: varchar("referral_code", { length: 20 })
     .notNull()
     .unique(),
 
+  // Stores the ID of the student who referred this student
+  referredByStudentId: uuid("referred_by_student_id").references(
+    (): AnyPgColumn => students.id
+  ),
+
   createdAt: timestamp("created_at", {
     withTimezone: true,
   }).defaultNow().notNull(),
-});
+}, (table) => [index("students_referred_by_student_id_idx").on(table.referredByStudentId)]);
+
 export const emailOtps = pgTable("email_otps", {
   id: uuid("id").defaultRandom().primaryKey(),
 

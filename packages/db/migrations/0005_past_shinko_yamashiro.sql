@@ -1,0 +1,1 @@
+ALTER TABLE "testimonial_submissions" ADD COLUMN "consent_image_url" varchar(2000);
