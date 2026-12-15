@@ -4069,3 +4069,109 @@ button {
 .student-dashboard .overview-recent-copy strong { font-size: 13px; }
 .student-dashboard .overview-recent-copy small { font-size: 11px; }
 .student-dashboard .overview-recent-status { font-size: 10px; }
+
+/* Public landing page uses the same White + Blue identity. Layout and imagery stay intact. */
+.public-landing {
+  --public-bg: #f5f8fc;
+  --public-white: #fff;
+  --public-blue: #2563eb;
+  --public-blue-deep: #1e40af;
+  --public-navy: #172554;
+  --public-muted: #64748b;
+  --public-border: #e2e8f0;
+  background: var(--public-bg);
+  color: var(--public-navy);
+}
+.public-landing .navbar { background: #fff; color: var(--public-navy); border-bottom: 1px solid var(--public-border); }
+.public-landing .brand { color: var(--public-navy); }
+.public-landing .brand span, .public-landing .brand i { color: var(--public-blue); }
+.public-landing .nav-links { color: #475569; }
+.public-landing .nav-links a:hover, .public-landing .footer-links a:hover { color: var(--public-blue); }
+.public-landing .nav-cta { background: var(--public-blue); color: #fff; }
+.public-landing .nav-cta:hover { background: var(--public-blue-deep); }
+.public-landing .menu-toggle { color: var(--public-navy); }
+.public-landing .hero { background: radial-gradient(ellipse at 77% 20%,#dbeafe 0%,transparent 34%),#f5f8fc; color: var(--public-navy); }
+.public-landing .hero-topline, .public-landing .hero-bottom { color: var(--public-muted); }
+.public-landing .live-dot { background: var(--public-blue); box-shadow: 0 0 14px rgba(37,99,235,.32); }
+.public-landing .eyebrow, .public-landing .hero .section-kicker { color: var(--public-blue); }
+.public-landing .hero h1 { color: var(--public-navy); }
+.public-landing .hero h1 span { color: var(--public-blue); }
+.public-landing .hero-description { color: #475569; }
+.public-landing .button-primary { background: var(--public-blue); color: #fff; }
+.public-landing .button-primary:hover { background: var(--public-blue-deep); }
+.public-landing .text-link { color: var(--public-navy); border-color: #93c5fd; }
+.public-landing .hero-footnote { color: var(--public-muted); }
+.public-landing .footnote-line, .public-landing .scroll-line { background: #60a5fa; }
+.public-landing .hero-art { background: #dbeafe; box-shadow: 0 24px 60px rgba(30,64,175,.12); }
+.public-landing .hero-photo-wash { background: linear-gradient(180deg,rgba(23,37,84,.04),rgba(30,64,175,.48)); }
+.public-landing .hero-art::before, .public-landing .hero-art::after, .public-landing .art-orbit, .public-landing .art-shape { border-color: rgba(255,255,255,.64); }
+.public-landing .art-sun { background: linear-gradient(135deg,#eff6ff,#93c5fd 60%,#3b82f6); box-shadow: 0 0 70px rgba(37,99,235,.25); }
+.public-landing .art-center-text { color: var(--public-navy); }
+.public-landing .art-caption { color: #eff6ff; }
+.public-landing .floating-note { background: rgba(255,255,255,.94); border-color: #dbeafe; color: var(--public-navy); box-shadow: 0 10px 28px rgba(30,64,175,.14); }
+.public-landing .note-icon { color: var(--public-blue); }
+.public-landing .intro-section, .public-landing .journey-section { background: #fff; }
+.public-landing .intro-content h2, .public-landing .section-heading h2, .public-landing .journey-heading h2, .public-landing .faq-intro h2 { color: var(--public-navy); }
+.public-landing .intro-content h2 span, .public-landing .journey-heading h2 span, .public-landing .faq-intro h2 span, .public-landing .section-heading h2 span { color: var(--public-blue); }
+.public-landing .intro-aside p, .public-landing .section-heading > p, .public-landing .journey-heading > p, .public-landing .step-card p { color: var(--public-muted); }
+.public-landing .underlined-link { border-color: #93c5fd; color: var(--public-blue-deep); }
+.public-landing .intro-stamp { color: #cbd5e1; }
+.public-landing .experience-section, .public-landing .faq-section { background: #eff6ff; }
+.public-landing .section-kicker { color: var(--public-blue); }
+.public-landing .bento-card { box-shadow: 0 12px 30px rgba(30,64,175,.12); }
+.public-landing .bento-card:hover { box-shadow: 0 18px 38px rgba(30,64,175,.17); }
+.public-landing .story-card, .public-landing .voice-card, .public-landing .network-card, .public-landing .campus-card { color: #fff; }
+.public-landing .card-bottom p { color: rgba(255,255,255,.9); }
+.public-landing .voice-card .card-decoration, .public-landing .network-card .card-decoration, .public-landing .voice-card .card-decoration::before, .public-landing .voice-card .card-decoration::after, .public-landing .network-card .card-decoration::before, .public-landing .network-card .card-decoration::after { border-color: rgba(255,255,255,.3); }
+.public-landing .statement-section { background: #dbeafe; color: var(--public-navy); }
+.public-landing .statement-top { color: #1e40af; }
+.public-landing .statement-section h2 span { color: var(--public-blue); }
+.public-landing .statement-bottom p { color: #334155; }
+.public-landing .step-card { border-color: #bfdbfe; }
+.public-landing .step-number { color: var(--public-blue); }
+.public-landing .step-line { background: var(--public-border); }
+.public-landing .step-card h3 { color: var(--public-navy); }
+.public-landing .faq-list, .public-landing .faq-item { border-color: #bfdbfe; }
+.public-landing .faq-question { color: var(--public-navy); }
+.public-landing .faq-plus { color: var(--public-blue); }
+.public-landing .faq-answer { color: var(--public-muted); }
+.public-landing .join-section { background: #172554; color: #fff; }
+.public-landing .join-orb { background: radial-gradient(circle,rgba(37,99,235,.42),transparent 68%); }
+.public-landing .join-section h2 span { color: #93c5fd; }
+.public-landing .join-section > p { color: #dbeafe; }
+.public-landing .button-dark { background: #fff; color: var(--public-blue-deep); }
+.public-landing .button-dark:hover { background: #dbeafe; }
+.public-landing .join-note { color: #bfdbfe; }
+.public-landing .footer { background: #0f1d43; color: #cbd5e1; }
+.public-landing .footer-brand { color: #fff; }
+.public-landing .footer-brand span, .public-landing .footer-brand i { color: #93c5fd; }
+
+/* Signup, login, OTP and optional profile modal */
+.public-landing .auth-overlay { background: rgba(15,29,67,.74); }
+.public-landing .auth-panel { border: 1px solid var(--public-border); background: #fff; color: var(--public-navy); }
+.public-landing .auth-close { background: #eff6ff; color: var(--public-navy); }
+.public-landing .auth-close:hover { background: #dbeafe; }
+.public-landing .auth-brand span, .public-landing .auth-progress, .public-landing .auth-panel h2 span { color: var(--public-blue); }
+.public-landing .auth-panel > p { color: var(--public-muted); }
+.public-landing .auth-panel label { color: #334155; font-size: 11px; }
+.public-landing .auth-panel input, .public-landing .auth-panel .onboarding-step-fields textarea { border-color: var(--public-border); color: var(--public-navy); }
+.public-landing .auth-panel input:focus, .public-landing .auth-panel .onboarding-step-fields textarea:focus { border-color: #60a5fa; box-shadow: 0 0 0 3px rgba(37,99,235,.13); }
+.public-landing .onboarding-progress-track { background: #e2e8f0; }
+.public-landing .onboarding-progress-track span { background: var(--public-blue); }
+.public-landing .onboarding-step-actions .onboarding-previous { border-color: var(--public-border); color: #475569; }
+.public-landing .onboarding-step-actions .onboarding-previous:hover { background: #eff6ff; }
+.public-landing .auth-submit { background: var(--public-blue); color: #fff; }
+.public-landing .auth-submit:hover:not(:disabled) { background: var(--public-blue-deep); }
+.public-landing .auth-back { color: var(--public-blue); }
+.public-landing .auth-back:hover { color: var(--public-blue-deep); }
+.public-landing .auth-footer { border-color: var(--public-border); color: var(--public-muted); }
+.public-landing .auth-feedback:not(.auth-error) { color: #15803d; }
+.public-landing .auth-feedback.auth-error { color: #b91c1c; }
+.public-landing .otp-countdown { color: var(--public-muted); }
+.public-landing .auth-panel .otp-digit:focus { border-color: #60a5fa; box-shadow: 0 0 0 3px rgba(37,99,235,.13); }
+
+@media (max-width: 680px) {
+  .public-landing .navbar { background: #fff; }
+  .public-landing .nav-links { background: #fff; border-color: var(--public-border); }
+  .public-landing .auth-panel { background: #fff; }
+}

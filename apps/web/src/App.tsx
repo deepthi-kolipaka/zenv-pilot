@@ -1916,7 +1916,7 @@ const goToNextProfileStep = () => {
 
 
   return (
-    <main>
+    <main className="public-landing">
       <nav className="navbar">
         <a className="brand" href="#home" onClick={closeMenu}>
           zen<span>V</span><i>.</i>
@@ -2114,7 +2114,7 @@ const goToNextProfileStep = () => {
               key={item.number}
               className={`bento-card ${item.className}`}
               style={{
-                backgroundImage: `linear-gradient(180deg, rgba(5, 27, 27, .08) 12%, rgba(5, 27, 27, .88) 100%), url(${item.image})`,
+                backgroundImage: `linear-gradient(180deg, rgba(23, 37, 84, .08) 12%, rgba(23, 37, 84, .88) 100%), url(${item.image})`,
               }}
               initial={{ opacity: 0, y: 35 }}
               whileInView={{ opacity: 1, y: 0 }}
