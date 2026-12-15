@@ -1,53 +1,75 @@
-# ZenV Student Pilot
+# ZenCube Pilot – Referral and Testimonial Tracker
 
-A centralized student engagement platform designed to help students submit testimonials, share LinkedIn contributions, participate in referrals, and apply for campus ambassador opportunities.
+A centralized student engagement platform for managing testimonials, LinkedIn contributions, referrals, and Campus Ambassador applications.
 
 ## About the Project
 
-ZenV Student Pilot is a web-based platform that simplifies student engagement and contribution tracking. It provides students with a workspace to manage their profiles and submit their contributions, while creating a foundation for administrative review and engagement management.
+ZenCube Pilot is a web-based student engagement platform developed to simplify how student contributions are submitted, organized, and tracked.
+
+Instead of managing contributions through scattered forms and communication channels, students can use one dashboard to manage their profiles, submit activities, and track their submissions.
+
+The platform is being developed as part of the **ZenCube Industry Readiness Fellowship – 2026 Winter Cohort**.
 
 ## Problem Statement
 
-Student contributions such as testimonials, LinkedIn posts, referrals, and ambassador applications can be difficult to collect and manage through scattered communication channels.
+Student engagement activities such as testimonials, LinkedIn posts, referrals, and Campus Ambassador applications are often collected through different channels.
 
-ZenV Student Pilot aims to bring these activities into one centralized platform, making submissions easier to organize and track.
+This makes it difficult to maintain organized records, track submission status, and manage student participation.
+
+ZenCube Pilot addresses this problem by providing a centralized platform for student engagement and contribution tracking.
 
 ## Key Features
 
-### Student Authentication
-- Student registration using name, email, and password.
+### 1. Student Authentication
+- Student registration using email and password.
 - Email OTP verification.
 - Email and password login.
 - Google authentication integration.
 - Session-based authentication.
+- Optional profile completion during signup.
 
-### Student Dashboard
+### 2. Student Dashboard
 - Centralized student workspace.
-- Navigation across different contribution modules.
+- Navigation across contribution modules.
 - Overview of student activities.
+- Access to profile and submission information.
 
-### My Profile
+### 3. Student Profile Management
 - Personal details: name, email, phone, country, and state.
 - Academic details: college, branch, degree, current year, and graduation year.
 - Professional details: LinkedIn URL, GitHub URL, and skills.
 - Edit and save profile information.
 
-### Testimonials
+### 4. Testimonial Submissions
 - Submit testimonial video links.
-- Add experience descriptions.
-- Record consent for submissions.
-- Submission status tracking.
+- Provide experience descriptions.
+- Record submission consent.
+- Track submission status.
 
-### LinkedIn Contributions
-- Submit LinkedIn post links.
-- Include contribution details.
-- Record consent and submission status.
+### 5. LinkedIn Contributions
+- Submit LinkedIn post URLs.
+- Add contribution descriptions.
+- Record consent.
+- Track submission status.
 
-### Planned / Future Modules
-- Referral submission and tracking.
-- Campus ambassador applications.
-- Admin approval workflows.
-- CSV export for Zoho CRM integration.
+### 6. Referral Module
+- Student referral code generation.
+- Referral attribution during signup.
+- Referral tracking.
+- View referral activity and verification status.
+
+### 7. Campus Ambassador Applications
+- Submit Campus Ambassador applications.
+- Use existing profile information where applicable.
+- Provide motivation and promotion plans.
+- Record application consent.
+- Track application status.
+
+### 8. My Submissions
+- View submitted activities in one place.
+- View submission types and statuses.
+- Filter submissions.
+- Review recent contribution activity.
 
 ## Tech Stack
 
@@ -72,6 +94,7 @@ zenv-pilot/
 │   │   ├── index.ts
 │   │   └── package.json
 │   └── web/
+│       ├── public/
 │       ├── src/
 │       │   ├── App.tsx
 │       │   ├── App.css
@@ -94,7 +117,7 @@ zenv-pilot/
 
 - [Bun](https://bun.sh/)
 - Node.js (if required by your environment)
-- PostgreSQL database (Neon or compatible PostgreSQL provider)
+- PostgreSQL database (Neon or compatible provider)
 - Git
 
 ### 1. Clone the Repository
@@ -112,25 +135,33 @@ bun install
 
 ### 3. Configure Environment Variables
 
-Create the required `.env` files using the example configuration:
+Create the required environment files:
 
 ```text
 apps/api/.env
 apps/web/.env
 ```
 
-Configure the required database connection, session secret, email SMTP credentials, frontend API URL, and Google OAuth settings.
+Configure the required values, including:
 
-Do not commit actual credentials or secret keys.
+- Database connection URL
+- Session secret
+- SMTP credentials
+- Frontend and backend API URLs
+- Google OAuth credentials
+
+Do not commit actual credentials, API keys, or secret values.
 
 ### 4. Start the Backend
+
+Open a terminal:
 
 ```bash
 cd apps/api
 bun run dev
 ```
 
-API runs at:
+The API runs at:
 
 ```text
 http://localhost:3000
@@ -145,7 +176,7 @@ cd apps/web
 bun run dev
 ```
 
-Frontend runs at:
+The frontend runs at:
 
 ```text
 http://localhost:5173
@@ -153,7 +184,7 @@ http://localhost:5173
 
 ## Type Checking
 
-From the project root:
+Run the following command from the project root:
 
 ```bash
 bun run typecheck
@@ -161,42 +192,28 @@ bun run typecheck
 
 ## Database
 
-The project uses Drizzle ORM with PostgreSQL.
+The project uses PostgreSQL hosted on Neon, with Drizzle ORM for schema management and database operations.
 
-Database schema files are maintained in:
+- Database schemas: `packages/db/src/schema/`
+- Database migrations: `packages/db/migrations/`
 
-```text
-packages/db/src/schema/
-```
+Apply database migrations using the configured migration workflow.
 
-Database migration files are maintained in:
+## Development Roadmap
 
-```text
-packages/db/migrations/
-```
+The following areas are intended for further development:
 
-Apply migrations using the configured database migration workflow.
-
-## Current Development Status
-
-- [x] Student registration and email verification
-- [x] Login and authentication integration
-- [x] Student dashboard
-- [x] Testimonial submission
-- [x] LinkedIn contribution submission
-- [x] Student profile API and database fields
-- [x] Profile management interface implementation
-- [ ] Complete profile UI testing
-- [ ] Referral module
-- [ ] Campus ambassador module
-- [ ] Admin approval workflow
-- [ ] Zoho CRM CSV integration
+- Complete administrative review and approval workflows.
+- Centralized admin dashboard for reviewing student contributions.
+- Referral management and reporting improvements.
+- CSV export for Zoho CRM integration.
+- Production email configuration and deployment.
+- Additional testing, validation, and security improvements.
 
 ## Repository
 
 GitHub: https://github.com/deepthi-kolipaka/zenv-pilot
 
----
+**Project:** ZenCube Pilot – Referral and Testimonial Tracker
 
-**ZenV Student Pilot**  
-Developed as part of the ZenCube Industry Readiness Fellowship – 2026 Winter Cohort.
+**Program:** ZenCube Industry Readiness Fellowship – 2026 Winter Cohort
