@@ -4,9 +4,10 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "dev": "bun index.ts",
-    "typecheck": "bun check"
-  },
+   "dev": "bun index.ts",
+   "start": "bun index.ts",
+   "typecheck": "bun check"
+ },
   "devDependencies": {
     "@types/bun": "latest",
     "@types/nodemailer": "^8.0.2"

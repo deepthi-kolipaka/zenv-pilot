@@ -1612,4 +1612,8 @@ app.put("/api/profile", async (c) => {
 
 console.log("ZenV API is running on http://localhost:3000");
 
-export default { port: 3000, fetch: app.fetch };
+const port = Number(process.env.PORT) || 3000;
+
+console.log(`ZenCube Pilot API running on port ${port}`);
+
+export default { port, fetch: app.fetch };
