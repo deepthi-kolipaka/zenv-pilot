@@ -8,6 +8,7 @@ import {
   index,
 } from "drizzle-orm/pg-core";
 import { students } from "./auth";
+import { ambassadorCycles } from "./ambassador-cycles";
 
 export const campusAmbassadorApplications = pgTable(
   "campus_ambassador_applications",
@@ -17,6 +18,7 @@ export const campusAmbassadorApplications = pgTable(
       .notNull()
       .unique()
       .references(() => students.id, { onDelete: "cascade" }),
+    cycleId: uuid("cycle_id").references(() => ambassadorCycles.id, { onDelete: "set null" }),
     motivation: text("motivation").notNull(),
     promotionPlan: text("promotion_plan").notNull(),
     organizedEvents: boolean("organized_events").notNull(),

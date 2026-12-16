@@ -38,6 +38,8 @@ export const students = pgTable("students", {
 
   currentYear: integer("current_year"),
 
+  courseDurationYears: integer("course_duration_years"),
+
   graduationYear: integer("graduation_year"),
 
   linkedinUrl: varchar("linkedin_url", { length: 500 }),

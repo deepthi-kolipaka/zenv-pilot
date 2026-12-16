@@ -57,6 +57,13 @@
       "when": 1797323141208,
       "tag": "0007_campus_ambassador_applications",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797379200000,
+      "tag": "0008_community_ambassador_program",
+      "breakpoints": true
     }
   ]
 }

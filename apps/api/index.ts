@@ -3,7 +3,7 @@ import { config } from "dotenv";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { OAuth2Client } from "google-auth-library";
-import { and, desc, eq, gt } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import {
   createHmac,
   randomBytes,
@@ -21,6 +21,15 @@ const { emailOtps, students } = await import("../../packages/db/src/schema/auth.
 const { linkedinSubmissions } = await import("../../packages/db/src/schema/linkedin.ts");
 const { testimonialSubmissions } = await import("../../packages/db/src/schema/testimonials.ts");
 const { campusAmbassadorApplications } = await import("../../packages/db/src/schema/campus-ambassador.ts");
+const { communityPosts, communityLikes, communityComments } = await import("../../packages/db/src/schema/community.ts");
+const { ambassadorCycles, ambassadorCollegeCapacity } = await import("../../packages/db/src/schema/ambassador-cycles.ts");
+const { ambassadorProfiles, ambassadorCycleApplications, ambassadorCycleProfiles } = await import("../../packages/db/src/schema/ambassador-program.ts");
+
+const FEED_CONSENT_VERSION = "community-feed-v1";
+const FEED_CONSENT_TEXT = "I give ZenV permission to publish this testimonial video and written experience in the student Community Feed. I can withdraw this permission at any time, which removes the content from the feed. This is optional.";
+const WRITTEN_REVIEW_CONSENT_TEXT = "I give ZenV permission to publish this written review in the student Community Feed. I can withdraw this permission at any time, which removes the content from the feed. This is optional.";
+const AMBASSADOR_PUBLIC_CONSENT_VERSION = "ambassador-profile-v1";
+const AMBASSADOR_PUBLIC_CONSENT_TEXT = "I agree to display my name, college, branch and profile photo on the public Campus Ambassador showcase. I can withdraw consent at any time.";
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -277,6 +286,168 @@ app.get("/api/health", (c) =>
   })
 );
 
+// Public feed content is filtered by publication state and consent withdrawal.
+app.get("/api/community/feed", async (c) => {
+  try {
+    const rows = await db.select({
+      id: communityPosts.id,
+      studentId: communityPosts.studentId,
+      studentName: students.name,
+      profileImageUrl: students.profileImageUrl,
+      experience: communityPosts.experience,
+      videoUrl: communityPosts.videoUrl,
+      publishedAt: communityPosts.createdAt,
+    }).from(communityPosts)
+      .innerJoin(students, eq(communityPosts.studentId, students.id))
+      .where(and(eq(communityPosts.publicationStatus, "published"), isNull(communityPosts.consentWithdrawnAt)))
+      .orderBy(desc(communityPosts.createdAt));
+    const ids = rows.map((row) => row.id);
+    if (!ids.length) return c.json({ posts: [] });
+    const [likes, comments, mine] = await Promise.all([
+      db.select({ postId: communityLikes.postId }).from(communityLikes).where(inArray(communityLikes.postId, ids)),
+      db.select({ postId: communityComments.postId, id: communityComments.id, name: students.name, body: communityComments.body, createdAt: communityComments.createdAt }).from(communityComments).innerJoin(students, eq(communityComments.studentId, students.id)).where(inArray(communityComments.postId, ids)).orderBy(communityComments.createdAt),
+      getSessionStudentId(c) ? db.select({ postId: communityLikes.postId }).from(communityLikes).where(and(eq(communityLikes.studentId, getSessionStudentId(c)!), inArray(communityLikes.postId, ids))) : Promise.resolve([]),
+    ]);
+    const viewerId = getSessionStudentId(c);
+    return c.json({ posts: rows.map(({ studentId: ownerId, ...row }) => ({ ...row, isMine: viewerId === ownerId, likeCount: likes.filter((like) => like.postId === row.id).length, likedByMe: mine.some((like) => like.postId === row.id), comments: comments.filter((comment) => comment.postId === row.id) })) });
+  } catch (error) {
+    console.error("Community feed fetch failed:", error);
+    return c.json({ error: "Could not load community feed." }, 500);
+  }
+});
+
+app.post("/api/community/reviews", async (c) => {
+  const studentId = getSessionStudentId(c);
+  if (!studentId) return c.json({ error: "Please log in first." }, 401);
+  const data = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  const experience = typeof data.experience === "string" ? data.experience.trim() : "";
+  if (experience.length < 20 || experience.length > 3000) return c.json({ error: "Your review must be between 20 and 3000 characters." }, 400);
+  if (data.consentGiven !== true) return c.json({ error: "Explicit publishing consent is required." }, 400);
+  const [post] = await db.insert(communityPosts).values({ studentId, experience, videoUrl: null, consentText: WRITTEN_REVIEW_CONSENT_TEXT, consentVersion: FEED_CONSENT_VERSION, consentAt: new Date(), publicationStatus: "published" }).returning({ id: communityPosts.id, createdAt: communityPosts.createdAt });
+  return c.json({ post }, 201);
+});
+
+app.post("/api/community/posts/:id/withdraw", async (c) => {
+  const studentId = getSessionStudentId(c);
+  if (!studentId) return c.json({ error: "Please log in first." }, 401);
+  const [post] = await db.update(communityPosts).set({ consentWithdrawnAt: new Date(), publicationStatus: "withdrawn" })
+    .where(and(eq(communityPosts.id, c.req.param("id")), eq(communityPosts.studentId, studentId), isNull(communityPosts.consentWithdrawnAt)))
+    .returning({ id: communityPosts.id });
+  return post ? c.json({ withdrawn: true }) : c.json({ error: "Feed post not found." }, 404);
+});
+
+app.post("/api/community/posts/:id/like", async (c) => {
+  const studentId = getSessionStudentId(c);
+  if (!studentId) return c.json({ error: "Please log in first." }, 401);
+  const postId = c.req.param("id");
+  const [visible] = await db.select({ id: communityPosts.id }).from(communityPosts).where(and(eq(communityPosts.id, postId), eq(communityPosts.publicationStatus, "published"), isNull(communityPosts.consentWithdrawnAt))).limit(1);
+  if (!visible) return c.json({ error: "Feed post not found." }, 404);
+  const [existing] = await db.select({ id: communityLikes.id }).from(communityLikes).where(and(eq(communityLikes.postId, postId), eq(communityLikes.studentId, studentId))).limit(1);
+  if (existing) await db.delete(communityLikes).where(eq(communityLikes.id, existing.id));
+  else await db.insert(communityLikes).values({ postId, studentId }).onConflictDoNothing();
+  return c.json({ liked: !existing });
+});
+
+app.post("/api/community/posts/:id/comments", async (c) => {
+  const studentId = getSessionStudentId(c);
+  if (!studentId) return c.json({ error: "Please log in first." }, 401);
+  const data = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  const body = typeof data.body === "string" ? data.body.trim() : "";
+  if (!body || body.length > 2000) return c.json({ error: "Comments must be 1 to 2000 characters." }, 400);
+  const [visible] = await db.select({ id: communityPosts.id }).from(communityPosts).where(and(eq(communityPosts.id, c.req.param("id")), eq(communityPosts.publicationStatus, "published"), isNull(communityPosts.consentWithdrawnAt))).limit(1);
+  if (!visible) return c.json({ error: "Feed post not found." }, 404);
+  const [comment] = await db.insert(communityComments).values({ postId: visible.id, studentId, body }).returning({ id: communityComments.id, body: communityComments.body, createdAt: communityComments.createdAt });
+  return c.json({ comment }, 201);
+});
+
+app.get("/api/campus-ambassador/cycles", async (c) => {
+  const cycles = await db.select().from(ambassadorCycles).where(eq(ambassadorCycles.recruitmentVisible, true)).orderBy(desc(ambassadorCycles.opensAt));
+  return c.json({ cycles });
+});
+
+app.get("/api/admin/campus-ambassador/cycles", async (c) => {
+  const studentId = getSessionStudentId(c);
+  if (!studentId) return c.json({ error: "Please log in first." }, 401);
+  if (!(await isConfiguredAdmin(studentId))) return c.json({ error: "Admin access required." }, 403);
+  const cycles = await db.select().from(ambassadorCycles).orderBy(desc(ambassadorCycles.opensAt));
+  return c.json({ cycles });
+});
+
+app.get("/api/campus-ambassador/showcase", async (c) => {
+  try {
+    const ambassadors = await db.select({ name: students.name, college: students.college, branch: students.branch, profileImageUrl: students.profileImageUrl, season: ambassadorCycles.season, year: ambassadorCycles.year })
+      .from(ambassadorCycleProfiles).innerJoin(students, eq(ambassadorCycleProfiles.studentId, students.id))
+      .innerJoin(ambassadorCycleApplications, eq(ambassadorCycleProfiles.applicationId, ambassadorCycleApplications.id))
+      .innerJoin(ambassadorCycles, eq(ambassadorCycleApplications.cycleId, ambassadorCycles.id))
+      .where(and(eq(ambassadorCycleProfiles.publicConsent, true), isNull(ambassadorCycleProfiles.consentWithdrawnAt), eq(ambassadorCycleApplications.status, "approved"), eq(ambassadorCycles.showcaseVisible, true)));
+    return c.json({ ambassadors });
+  } catch (error) {
+    console.error("Ambassador showcase fetch failed:", error);
+    return c.json({ error: "Could not load the ambassador showcase." }, 500);
+  }
+});
+
+app.post("/api/campus-ambassador/showcase/consent", async (c) => {
+  const studentId = getSessionStudentId(c);
+  if (!studentId) return c.json({ error: "Please log in first." }, 401);
+  const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  const consent = body.consent === true;
+  const [approved] = await db.select({ id: ambassadorCycleApplications.id }).from(ambassadorCycleApplications)
+    .where(and(eq(ambassadorCycleApplications.studentId, studentId), eq(ambassadorCycleApplications.status, "approved"))).orderBy(desc(ambassadorCycleApplications.createdAt)).limit(1);
+  if (!approved) {
+    const [legacyApproved] = await db.select({ id: campusAmbassadorApplications.id }).from(campusAmbassadorApplications)
+      .where(and(eq(campusAmbassadorApplications.studentId, studentId), eq(campusAmbassadorApplications.status, "approved"))).limit(1);
+    if (!legacyApproved) return c.json({ error: "Only approved ambassadors can manage showcase consent." }, 403);
+    const [legacyProfile] = await db.select({ id: ambassadorProfiles.id }).from(ambassadorProfiles).where(eq(ambassadorProfiles.applicationId, legacyApproved.id)).limit(1);
+    if (consent) {
+      const values = { applicationId: legacyApproved.id, studentId, publicConsent: true, consentText: AMBASSADOR_PUBLIC_CONSENT_TEXT, consentVersion: AMBASSADOR_PUBLIC_CONSENT_VERSION, consentAt: new Date(), consentWithdrawnAt: null };
+      if (legacyProfile) await db.update(ambassadorProfiles).set(values).where(eq(ambassadorProfiles.id, legacyProfile.id));
+      else await db.insert(ambassadorProfiles).values(values);
+    } else if (legacyProfile) await db.update(ambassadorProfiles).set({ publicConsent: false, consentWithdrawnAt: new Date() }).where(eq(ambassadorProfiles.id, legacyProfile.id));
+    return c.json({ publicConsent: consent });
+  }
+  const [existing] = await db.select({ id: ambassadorCycleProfiles.id }).from(ambassadorCycleProfiles).where(eq(ambassadorCycleProfiles.applicationId, approved.id)).limit(1);
+  if (consent) {
+    const values = { applicationId: approved.id, studentId, publicConsent: true, consentText: AMBASSADOR_PUBLIC_CONSENT_TEXT, consentVersion: AMBASSADOR_PUBLIC_CONSENT_VERSION, consentAt: new Date(), consentWithdrawnAt: null };
+    if (existing) await db.update(ambassadorCycleProfiles).set(values).where(eq(ambassadorCycleProfiles.id, existing.id));
+    else await db.insert(ambassadorCycleProfiles).values(values);
+  } else if (existing) {
+    await db.update(ambassadorCycleProfiles).set({ publicConsent: false, consentWithdrawnAt: new Date() }).where(eq(ambassadorCycleProfiles.id, existing.id));
+  }
+  return c.json({ publicConsent: consent });
+});
+
+app.put("/api/admin/campus-ambassador/cycles", async (c) => {
+  const studentId = getSessionStudentId(c);
+  if (!studentId) return c.json({ error: "Please log in first." }, 401);
+  if (!(await isConfiguredAdmin(studentId))) return c.json({ error: "Admin access required." }, 403);
+  const data = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  const season = data.season;
+  const year = Number(data.year);
+  const opensAt = new Date(String(data.opensAt));
+  const closesAt = new Date(String(data.closesAt));
+  if (!(season === "Spring" || season === "Summer" || season === "Fall") || !Number.isInteger(year) || Number.isNaN(opensAt.getTime()) || Number.isNaN(closesAt.getTime()) || closesAt <= opensAt) return c.json({ error: "Choose a valid Spring, Summer, or Fall cycle and date range." }, 400);
+  const values = { season, year, opensAt, closesAt, recruitmentVisible: data.recruitmentVisible === true, showcaseVisible: data.showcaseVisible === true };
+  const [cycle] = await db.insert(ambassadorCycles).values(values).onConflictDoUpdate({ target: [ambassadorCycles.season, ambassadorCycles.year], set: { opensAt, closesAt, recruitmentVisible: values.recruitmentVisible, showcaseVisible: values.showcaseVisible } }).returning();
+  return c.json({ cycle });
+});
+
+app.post("/api/admin/campus-ambassador/capacity", async (c) => {
+  const studentId = getSessionStudentId(c);
+  if (!studentId) return c.json({ error: "Please log in first." }, 401);
+  if (!(await isConfiguredAdmin(studentId))) return c.json({ error: "Admin access required." }, 403);
+  const data = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  const cycleId = typeof data.cycleId === "string" ? data.cycleId : "";
+  const collegeName = typeof data.collegeName === "string" ? data.collegeName.trim() : "";
+  const strength = Number(data.totalStudentStrength);
+  if (!cycleId || !collegeName || collegeName.length > 250 || !Number.isSafeInteger(strength) || strength < 1) return c.json({ error: "Provide a cycle, college, and positive total student strength." }, 400);
+  const capacity = Math.ceil(strength / 100);
+  const collegeKey = collegeName.toLocaleLowerCase().replace(/\s+/g, " ");
+  const [row] = await db.insert(ambassadorCollegeCapacity).values({ cycleId, collegeKey, collegeName, totalStudentStrength: strength, capacity })
+    .onConflictDoUpdate({ target: [ambassadorCollegeCapacity.cycleId, ambassadorCollegeCapacity.collegeKey], set: { collegeName, totalStudentStrength: strength, capacity }, setWhere: sql`${ambassadorCollegeCapacity.reservedCount} <= ${capacity}` }).returning();
+  return row ? c.json({ capacity: row }) : c.json({ error: "New capacity is below the number of reserved applications." }, 409);
+});
+
 function hashOtp(email: string, code: string) {
   if (!otpSecret) throw new Error("OTP_HASH_SECRET is not configured.");
 
@@ -437,6 +608,12 @@ async function issueOtp(email: string) {
 
   return { ok: true as const };
 }
+
+app.post("/api/auth/logout", (c) => {
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  c.header("Set-Cookie", `zenv_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
+  return c.json({ message: "Signed out successfully." });
+});
 
 app.post("/api/auth/signup", async (c) => {
   let body: unknown;
@@ -1117,6 +1294,7 @@ app.post("/api/submissions/testimonial", async (c) => {
 
   const submissionMethod = data.submissionMethod;
   const consentGiven = data.consentGiven === true;
+  const publishToCommunity = data.publishToCommunity === true;
 
   if (
     !experience ||
@@ -1229,6 +1407,19 @@ app.post("/api/submissions/testimonial", async (c) => {
         status: testimonialSubmissions.status,
         createdAt: testimonialSubmissions.createdAt,
       });
+    if (!submission) throw new Error("Testimonial insert returned no row.");
+
+    // Opt-in publication is a separate record; testimonial status remains pending.
+    if (publishToCommunity) await db.insert(communityPosts).values({
+        testimonialId: submission.id,
+        studentId,
+        experience,
+        videoUrl,
+        consentText: FEED_CONSENT_TEXT,
+        consentVersion: FEED_CONSENT_VERSION,
+        consentAt: new Date(),
+        publicationStatus: "published",
+      });
 
     return c.json(
       {
@@ -1264,6 +1455,8 @@ app.get("/api/campus-ambassador/application", async (c) => {
         college: students.college,
         branch: students.branch,
         currentYear: students.currentYear,
+        courseDurationYears: students.courseDurationYears,
+        graduationYear: students.graduationYear,
       })
       .from(students)
       .where(eq(students.id, studentId))
@@ -1273,9 +1466,13 @@ app.get("/api/campus-ambassador/application", async (c) => {
       return c.json({ error: "Student profile not found." }, 404);
     }
 
-    const [application] = await db
+    const now = new Date();
+    const [activeCycle] = await db.select({ id: ambassadorCycles.id, season: ambassadorCycles.season, year: ambassadorCycles.year, opensAt: ambassadorCycles.opensAt, closesAt: ambassadorCycles.closesAt })
+      .from(ambassadorCycles).where(and(eq(ambassadorCycles.recruitmentVisible, true), sql`${ambassadorCycles.opensAt} <= ${now}`, sql`${ambassadorCycles.closesAt} >= ${now}`)).orderBy(desc(ambassadorCycles.opensAt)).limit(1);
+    const [legacyApplication] = await db
       .select({
         id: campusAmbassadorApplications.id,
+        cycleId: campusAmbassadorApplications.cycleId,
         motivation: campusAmbassadorApplications.motivation,
         promotionPlan: campusAmbassadorApplications.promotionPlan,
         organizedEvents: campusAmbassadorApplications.organizedEvents,
@@ -1287,10 +1484,30 @@ app.get("/api/campus-ambassador/application", async (c) => {
         reviewedAt: campusAmbassadorApplications.reviewedAt,
       })
       .from(campusAmbassadorApplications)
-      .where(eq(campusAmbassadorApplications.studentId, studentId))
+      .where(and(eq(campusAmbassadorApplications.studentId, studentId), activeCycle ? eq(campusAmbassadorApplications.cycleId, activeCycle.id) : undefined))
       .limit(1);
 
-    return c.json({ student, application: application ?? null });
+    const [cycleApplication] = await db.select({
+      id: ambassadorCycleApplications.id,
+      cycleId: ambassadorCycleApplications.cycleId,
+      motivation: ambassadorCycleApplications.motivation,
+      promotionPlan: ambassadorCycleApplications.promotionPlan,
+      organizedEvents: ambassadorCycleApplications.organizedEvents,
+      linkedinUrl: ambassadorCycleApplications.linkedinUrl,
+      agreementAccepted: ambassadorCycleApplications.agreementAccepted,
+      status: ambassadorCycleApplications.status,
+      submittedAt: ambassadorCycleApplications.createdAt,
+      updatedAt: ambassadorCycleApplications.updatedAt,
+      reviewedAt: ambassadorCycleApplications.reviewedAt,
+    }).from(ambassadorCycleApplications).where(and(eq(ambassadorCycleApplications.studentId, studentId), activeCycle ? eq(ambassadorCycleApplications.cycleId, activeCycle.id) : undefined)).orderBy(desc(ambassadorCycleApplications.createdAt)).limit(1);
+    const application = cycleApplication ?? (activeCycle ? null : legacyApplication);
+
+    const [publicProfile] = cycleApplication ? await db.select({ publicConsent: ambassadorCycleProfiles.publicConsent, consentWithdrawnAt: ambassadorCycleProfiles.consentWithdrawnAt })
+      .from(ambassadorCycleProfiles).where(eq(ambassadorCycleProfiles.applicationId, cycleApplication.id)).limit(1)
+      : !activeCycle && legacyApplication ? await db.select({ publicConsent: ambassadorProfiles.publicConsent, consentWithdrawnAt: ambassadorProfiles.consentWithdrawnAt })
+        .from(ambassadorProfiles).where(eq(ambassadorProfiles.applicationId, legacyApplication.id)).limit(1) : [];
+
+    return c.json({ student, application: application ? { ...application, applicationType: cycleApplication ? "cycle" : "legacy", publicConsent: publicProfile?.publicConsent === true && !publicProfile.consentWithdrawnAt } : null, cycle: activeCycle ?? null });
   } catch (error) {
     console.error("Fetch Campus Ambassador application failed:", error);
 
@@ -1331,26 +1548,45 @@ app.post("/api/campus-ambassador/application", async (c) => {
   }
 
   try {
+    const [student] = await db.select({ college: students.college, currentYear: students.currentYear, graduationYear: students.graduationYear, courseDurationYears: students.courseDurationYears })
+      .from(students).where(eq(students.id, studentId)).limit(1);
     const now = new Date();
-
-    const [application] = await db
-      .insert(campusAmbassadorApplications)
-      .values({
-        studentId,
-        ...validation.value,
-        agreementAccepted: true,
-        agreementAcceptedAt: now,
-      })
-      .returning({
-        id: campusAmbassadorApplications.id,
-        status: campusAmbassadorApplications.status,
-        submittedAt: campusAmbassadorApplications.createdAt,
-      });
+    if (!student?.college?.trim()) return c.json({ error: "Add your college to your profile before applying." }, 400);
+    const duration = student.courseDurationYears;
+    const year = student.currentYear;
+    if (!duration || !year || duration < 2 || duration > 10 || year < 1 || year > duration) return c.json({ error: "Your course duration and current year must be complete and consistent in your profile." }, 400);
+    if (student.graduationYear !== null && student.graduationYear !== undefined) {
+      const expectedGraduation = now.getFullYear() + duration - year;
+      if (student.graduationYear < now.getFullYear() || student.graduationYear !== expectedGraduation) return c.json({ error: "Your graduation year conflicts with your course duration and current year. Update your profile before applying." }, 400);
+      if (student.graduationYear === now.getFullYear() || year === duration) return c.json({ error: "Final-year students are not eligible to apply." }, 403);
+    }
+    if (year === duration) return c.json({ error: "Final-year students are not eligible to apply." }, 403);
+    const [cycle] = await db.select().from(ambassadorCycles).where(and(eq(ambassadorCycles.recruitmentVisible, true), sql`${ambassadorCycles.opensAt} <= ${now}`, sql`${ambassadorCycles.closesAt} >= ${now}`)).orderBy(desc(ambassadorCycles.opensAt)).limit(1);
+    if (!cycle) return c.json({ error: "Campus Ambassador applications are currently closed." }, 403);
+    const [duplicate] = await db.select({ id: ambassadorCycleApplications.id }).from(ambassadorCycleApplications)
+      .where(and(eq(ambassadorCycleApplications.studentId, studentId), eq(ambassadorCycleApplications.cycleId, cycle.id))).limit(1);
+    if (duplicate) return c.json({ error: "You already have a Campus Ambassador application for this cycle." }, 409);
+    const collegeKey = student.college.trim().toLocaleLowerCase().replace(/\s+/g, " ");
+    // The capacity reservation and application insert share one atomic statement.
+    const result = await db.execute(sql`WITH capacity_claim AS (
+      UPDATE ambassador_college_capacity
+      SET reserved_count = reserved_count + 1
+      WHERE cycle_id = ${cycle.id}::uuid AND college_key = ${collegeKey}
+        AND reserved_count < capacity
+      RETURNING id
+    )
+    INSERT INTO ambassador_cycle_applications
+      (student_id, cycle_id, motivation, promotion_plan, organized_events, linkedin_url, agreement_accepted, agreement_accepted_at)
+    SELECT ${studentId}::uuid, ${cycle.id}::uuid, ${validation.value.motivation}, ${validation.value.promotionPlan}, ${validation.value.organizedEvents}, ${validation.value.linkedinUrl}, true, ${now}
+    FROM capacity_claim
+    RETURNING id, status, created_at`);
+    const application = result.rows[0] as { id: string; status: string; created_at: Date } | undefined;
+    if (!application) return c.json({ error: "Your college has no remaining ambassador places for this cycle." }, 409);
 
     return c.json(
       {
         message: "Your Campus Ambassador application was submitted.",
-        application,
+        application: { id: application.id, status: application.status, submittedAt: application.created_at },
       },
       201
     );
@@ -1358,7 +1594,7 @@ app.post("/api/campus-ambassador/application", async (c) => {
     if (
       hasDatabaseConstraint(
         error,
-        "campus_ambassador_applications_student_id_unique"
+        "ambassador_cycle_applications_student_cycle_unique"
       )
     ) {
       return c.json(
@@ -1406,6 +1642,14 @@ app.put("/api/campus-ambassador/application", async (c) => {
   }
 
   try {
+    const [cycleApplication] = await db.select({ id: ambassadorCycleApplications.id, status: ambassadorCycleApplications.status })
+      .from(ambassadorCycleApplications).where(eq(ambassadorCycleApplications.studentId, studentId)).orderBy(desc(ambassadorCycleApplications.createdAt)).limit(1);
+    if (cycleApplication) {
+      if (cycleApplication.status !== "pending") return c.json({ error: "Applications can only be edited while Pending." }, 409);
+      const [updated] = await db.update(ambassadorCycleApplications).set({ ...validation.value, agreementAccepted: true, agreementAcceptedAt: new Date(), updatedAt: new Date() })
+        .where(eq(ambassadorCycleApplications.id, cycleApplication.id)).returning({ id: ambassadorCycleApplications.id, status: ambassadorCycleApplications.status, submittedAt: ambassadorCycleApplications.createdAt, updatedAt: ambassadorCycleApplications.updatedAt });
+      return c.json({ message: "Your Campus Ambassador application was updated.", application: updated });
+    }
     const [application] = await db
       .update(campusAmbassadorApplications)
       .set({
@@ -1473,7 +1717,7 @@ app.get("/api/admin/campus-ambassador/applications", async (c) => {
 
     const status = c.req.query("status");
 
-    const rows = await db
+    const legacyRows = await db
       .select({
         id: campusAmbassadorApplications.id,
         studentId: campusAmbassadorApplications.studentId,
@@ -1501,7 +1745,26 @@ app.get("/api/admin/campus-ambassador/applications", async (c) => {
       )
       .orderBy(desc(campusAmbassadorApplications.createdAt));
 
-    return c.json({ applications: rows });
+    const cycleRows = await db.select({
+      id: ambassadorCycleApplications.id,
+      studentId: ambassadorCycleApplications.studentId,
+      name: students.name,
+      email: students.email,
+      college: students.college,
+      branch: students.branch,
+      currentYear: students.currentYear,
+      motivation: ambassadorCycleApplications.motivation,
+      promotionPlan: ambassadorCycleApplications.promotionPlan,
+      organizedEvents: ambassadorCycleApplications.organizedEvents,
+      linkedinUrl: ambassadorCycleApplications.linkedinUrl,
+      status: ambassadorCycleApplications.status,
+      adminNote: ambassadorCycleApplications.adminNote,
+      submittedAt: ambassadorCycleApplications.createdAt,
+      reviewedAt: ambassadorCycleApplications.reviewedAt,
+    }).from(ambassadorCycleApplications).innerJoin(students, eq(ambassadorCycleApplications.studentId, students.id))
+      .where(status ? eq(ambassadorCycleApplications.status, status) : undefined).orderBy(desc(ambassadorCycleApplications.createdAt));
+
+    return c.json({ applications: [...cycleRows.map((row) => ({ ...row, applicationType: "cycle" })), ...legacyRows.map((row) => ({ ...row, applicationType: "legacy" }))].sort((a, b) => b.submittedAt.getTime() - a.submittedAt.getTime()) });
   } catch (error) {
     console.error("List Campus Ambassador applications failed:", error);
 
@@ -1564,6 +1827,27 @@ app.patch("/api/admin/campus-ambassador/applications/:id", async (c) => {
   }
 
   try {
+    const [cycleBefore] = await db.select({ id: ambassadorCycleApplications.id, status: ambassadorCycleApplications.status, cycleId: ambassadorCycleApplications.cycleId, studentId: ambassadorCycleApplications.studentId })
+      .from(ambassadorCycleApplications).where(eq(ambassadorCycleApplications.id, c.req.param("id"))).limit(1);
+    if (cycleBefore) {
+      if (cycleBefore.status !== "pending") return c.json({ error: "Reviewed cycle applications cannot be changed." }, 409);
+      const [cycleApplication] = await db.update(ambassadorCycleApplications).set({
+        status: data.status as string,
+        adminNote: typeof data.adminNote === "string" && data.adminNote.trim() ? data.adminNote.trim() : null,
+        reviewedAt: new Date(),
+        updatedAt: new Date(),
+      }).where(eq(ambassadorCycleApplications.id, cycleBefore.id)).returning({ id: ambassadorCycleApplications.id, status: ambassadorCycleApplications.status, adminNote: ambassadorCycleApplications.adminNote, reviewedAt: ambassadorCycleApplications.reviewedAt });
+      if (data.status === "rejected") {
+        const [applicant] = await db.select({ college: students.college }).from(students).where(eq(students.id, cycleBefore.studentId)).limit(1);
+        if (applicant?.college) {
+          const key = applicant.college.trim().toLocaleLowerCase().replace(/\s+/g, " ");
+          await db.update(ambassadorCollegeCapacity).set({ reservedCount: sql`greatest(${ambassadorCollegeCapacity.reservedCount} - 1, 0)` }).where(and(eq(ambassadorCollegeCapacity.cycleId, cycleBefore.cycleId), eq(ambassadorCollegeCapacity.collegeKey, key)));
+        }
+      }
+      return c.json({ application: cycleApplication });
+    }
+    const [beforeReview] = await db.select({ status: campusAmbassadorApplications.status, cycleId: campusAmbassadorApplications.cycleId, studentId: campusAmbassadorApplications.studentId })
+      .from(campusAmbassadorApplications).where(eq(campusAmbassadorApplications.id, c.req.param("id"))).limit(1);
     const [application] = await db
       .update(campusAmbassadorApplications)
       .set({
@@ -1582,6 +1866,15 @@ app.patch("/api/admin/campus-ambassador/applications/:id", async (c) => {
         adminNote: campusAmbassadorApplications.adminNote,
         reviewedAt: campusAmbassadorApplications.reviewedAt,
       });
+
+    if (beforeReview?.status === "pending" && data.status === "rejected" && beforeReview.cycleId) {
+      const [applicant] = await db.select({ college: students.college }).from(students).where(eq(students.id, beforeReview.studentId)).limit(1);
+      if (applicant?.college) {
+        const collegeKey = applicant.college.trim().toLocaleLowerCase().replace(/\s+/g, " ");
+        await db.update(ambassadorCollegeCapacity).set({ reservedCount: sql`greatest(${ambassadorCollegeCapacity.reservedCount} - 1, 0)` })
+          .where(and(eq(ambassadorCollegeCapacity.cycleId, beforeReview.cycleId), eq(ambassadorCollegeCapacity.collegeKey, collegeKey)));
+      }
+    }
 
     return application
       ? c.json({ application })
@@ -1610,6 +1903,7 @@ app.get("/api/submissions", async (c) => {
       testimonialRows,
       referralRows,
       ambassadorRows,
+      cycleAmbassadorRows,
     ] = await Promise.all([
       db
         .select({
@@ -1660,6 +1954,17 @@ app.get("/api/submissions", async (c) => {
         })
         .from(campusAmbassadorApplications)
         .where(eq(campusAmbassadorApplications.studentId, studentId)),
+
+      db.select({
+        id: ambassadorCycleApplications.id,
+        motivation: ambassadorCycleApplications.motivation,
+        promotionPlan: ambassadorCycleApplications.promotionPlan,
+        organizedEvents: ambassadorCycleApplications.organizedEvents,
+        linkedinUrl: ambassadorCycleApplications.linkedinUrl,
+        status: ambassadorCycleApplications.status,
+        submittedAt: ambassadorCycleApplications.createdAt,
+        reviewedAt: ambassadorCycleApplications.reviewedAt,
+      }).from(ambassadorCycleApplications).where(eq(ambassadorCycleApplications.studentId, studentId)),
     ]);
 
     const formatStatus = (status: string) => ({
@@ -1730,6 +2035,18 @@ app.get("/api/submissions", async (c) => {
         adminNote: null,
         reviewedAt: row.reviewedAt,
       })),
+
+      ...cycleAmbassadorRows.map((row) => ({
+        id: `campus-ambassador-cycle:${row.id}`,
+        type: "Campus Ambassador",
+        title: "Campus Ambassador application",
+        description: [row.motivation, `Promotion plan: ${row.promotionPlan}`, `Organized college events: ${row.organizedEvents ? "Yes" : "No"}`].join("\n\n"),
+        submittedAt: row.submittedAt,
+        ...formatStatus(row.status),
+        url: row.linkedinUrl,
+        adminNote: null,
+        reviewedAt: row.reviewedAt,
+      })),
     ].sort(
       (left, right) =>
         right.submittedAt.getTime() - left.submittedAt.getTime()
@@ -1768,6 +2085,7 @@ app.get("/api/profile", async (c) => {
         phone: students.phone,
         degree: students.degree,
         currentYear: students.currentYear,
+        courseDurationYears: students.courseDurationYears,
         graduationYear: students.graduationYear,
         linkedinUrl: students.linkedinUrl,
         githubUrl: students.githubUrl,
@@ -2179,14 +2497,16 @@ app.put("/api/profile", async (c) => {
         ? null
         : Number(data.graduationYear);
 
+    const courseDurationYears = data.courseDurationYears === "" || data.courseDurationYears == null ? null : Number(data.courseDurationYears);
+
     if (
       currentYear !== null &&
       (!Number.isInteger(currentYear) ||
         currentYear < 1 ||
-        currentYear > 6)
+        currentYear > 10)
     ) {
       return c.json(
-        { error: "Current year must be between 1 and 6." },
+        { error: "Current year must be between 1 and 10." },
         400
       );
     }
@@ -2202,6 +2522,7 @@ app.put("/api/profile", async (c) => {
         400
       );
     }
+    if (courseDurationYears !== null && (!Number.isInteger(courseDurationYears) || courseDurationYears < 2 || courseDurationYears > 10)) return c.json({ error: "Course duration must be between 2 and 10 years." }, 400);
 
     // Only update fields explicitly included in the request.
     // This prevents partial profile edits from erasing previously saved data.
@@ -2248,6 +2569,10 @@ app.put("/api/profile", async (c) => {
         ? { graduationYear }
         : {}),
 
+      ...(Object.prototype.hasOwnProperty.call(data, "courseDurationYears")
+        ? { courseDurationYears }
+        : {}),
+
       ...(Object.prototype.hasOwnProperty.call(data, "linkedinUrl")
         ? { linkedinUrl: optionalText("linkedinUrl", 500) }
         : {}),
@@ -2289,6 +2614,7 @@ app.put("/api/profile", async (c) => {
         degree: students.degree,
         currentYear: students.currentYear,
         graduationYear: students.graduationYear,
+        courseDurationYears: students.courseDurationYears,
         linkedinUrl: students.linkedinUrl,
         githubUrl: students.githubUrl,
         skills: students.skills,

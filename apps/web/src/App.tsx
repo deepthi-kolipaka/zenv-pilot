@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useGoogleOAuth, type CredentialResponse } from "@react-oauth/google";
 import { AnimatePresence, motion } from "framer-motion";
+import { AmbassadorAdminPage, AmbassadorShowcasePage, CommunityFeedPage } from "./CommunityPages";
 import "./App.css";
 
 const PROJECT_TITLE = "ZenCube Pilot – Referral and Testimonial Tracker";
@@ -110,10 +111,12 @@ type CampusAmbassadorApplication = {
   submittedAt: string;
   updatedAt: string;
   reviewedAt: string | null;
+  publicConsent?: boolean;
 };
 type CampusAmbassadorData = {
-  student: { name: string; email: string; college: string | null; branch: string | null; currentYear: number | null };
+  student: { name: string; email: string; college: string | null; branch: string | null; currentYear: number | null; courseDurationYears?: number | null; graduationYear?: number | null };
   application: CampusAmbassadorApplication | null;
+  cycle?: { id: string; season: string; year: number; opensAt: string; closesAt: string } | null;
 };
 
 function isReferralDetails(value: unknown): value is ReferralDetails {
@@ -251,6 +254,8 @@ function App() {
   const [authBusy, setAuthBusy] = useState(false);
   const [dashboardOpen, setDashboardOpen] = useState(false);
   const [activeDashboardPage, setActiveDashboardPage] = useState("Overview");
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [quickActionsOpen, setQuickActionsOpen] = useState(false);
 
   const [signupData, setSignupData] = useState<SignupData>({
   name: "",
@@ -280,6 +285,7 @@ const [testimonialVideoFile, setTestimonialVideoFile] = useState<File | null>(nu
 const [testimonialConsentFile, setTestimonialConsentFile] = useState<File | null>(null);
 const [testimonialVideoPreview, setTestimonialVideoPreview] = useState("");
 const [testimonialConsent, setTestimonialConsent] = useState(false);
+const [testimonialFeedConsent, setTestimonialFeedConsent] = useState(false);
 const [testimonialBusy, setTestimonialBusy] = useState(false);
 const [testimonialError, setTestimonialError] = useState("");
 const [testimonialSuccess, setTestimonialSuccess] = useState("");
@@ -304,11 +310,14 @@ const [profile, setProfile] = useState({
   phone: "",
   degree: "",
   currentYear: "",
+  courseDurationYears: "",
   graduationYear: "",
   linkedinUrl: "",
   githubUrl: "",
   skills: "",
   profileImageUrl: "",
+  referralCode: "",
+  emailVerified: false,
 });
 
 const [profileLoading, setProfileLoading] = useState(false);
@@ -353,6 +362,18 @@ useEffect(() => {
   setProfilePhotoPreview(previewUrl);
   return () => URL.revokeObjectURL(previewUrl);
 }, [profilePhotoFile]);
+
+useEffect(() => {
+  if (!mobileNavOpen && !quickActionsOpen) return;
+  const closeOnEscape = (event: KeyboardEvent) => {
+    if (event.key === "Escape") {
+      setMobileNavOpen(false);
+      setQuickActionsOpen(false);
+    }
+  };
+  window.addEventListener("keydown", closeOnEscape);
+  return () => window.removeEventListener("keydown", closeOnEscape);
+}, [mobileNavOpen, quickActionsOpen]);
 
   useEffect(() => {
     if (authScreen !== "otp" || otpExpiresAt === null) return;
@@ -662,6 +683,7 @@ const submitTestimonial = async (
           consentImageUrl,
           submissionMethod: testimonialMethod,
           consentGiven: testimonialConsent,
+          publishToCommunity: testimonialFeedConsent,
         }),
       }
     );
@@ -891,18 +913,16 @@ setAuthScreen("profile");
         phone: result.profile.phone ?? "",
         degree: result.profile.degree ?? "",
         currentYear: result.profile.currentYear?.toString() ?? "",
+        courseDurationYears: result.profile.courseDurationYears?.toString() ?? "",
         graduationYear: result.profile.graduationYear?.toString() ?? "",
         linkedinUrl: result.profile.linkedinUrl ?? "",
         githubUrl: result.profile.githubUrl ?? "",
         skills: result.profile.skills ?? "",
         profileImageUrl: result.profile.profileImageUrl ?? "",
+        referralCode: result.profile.referralCode ?? "",
+        emailVerified: result.profile.emailVerified === true,
       });
-      setProfileOverview(Boolean(
-        result.profile.phone || result.profile.country || result.profile.state ||
-        result.profile.college || result.profile.branch || result.profile.degree ||
-        result.profile.currentYear || result.profile.graduationYear ||
-        result.profile.linkedinUrl || result.profile.githubUrl || result.profile.skills
-      ));
+      setProfileOverview(true);
     } catch (error) {
       setProfileError(
         error instanceof Error ? error.message : "Could not load profile."
@@ -1027,6 +1047,7 @@ setAuthScreen("profile");
           currentYear: profile.currentYear
             ? Number(profile.currentYear)
             : null,
+          courseDurationYears: profile.courseDurationYears ? Number(profile.courseDurationYears) : null,
           graduationYear: profile.graduationYear
             ? Number(profile.graduationYear)
             : null,
@@ -1089,6 +1110,7 @@ const saveProfile = async (event: FormEvent<HTMLFormElement>) => {
         currentYear: profile.currentYear
           ? Number(profile.currentYear)
           : null,
+        courseDurationYears: profile.courseDurationYears ? Number(profile.courseDurationYears) : null,
         graduationYear: profile.graduationYear
           ? Number(profile.graduationYear)
           : null,
@@ -1117,10 +1139,13 @@ const saveProfile = async (event: FormEvent<HTMLFormElement>) => {
         phone: saved.phone ?? "",
         degree: saved.degree ?? "",
         currentYear: saved.currentYear?.toString() ?? "",
+        courseDurationYears: saved.courseDurationYears?.toString() ?? "",
         graduationYear: saved.graduationYear?.toString() ?? "",
         linkedinUrl: saved.linkedinUrl ?? "",
         githubUrl: saved.githubUrl ?? "",
         skills: saved.skills ?? "",
+        referralCode: saved.referralCode ?? previous.referralCode,
+        emailVerified: saved.emailVerified ?? previous.emailVerified,
       }));
     }
     setProfileOverview(true);
@@ -1256,8 +1281,8 @@ const validateProfileStep = () => {
   if (profileStep === 1) {
     const year = profile.currentYear ? Number(profile.currentYear) : null;
     const graduationYear = profile.graduationYear ? Number(profile.graduationYear) : null;
-    if (year !== null && (!Number.isInteger(year) || year < 1 || year > 6)) {
-      setProfileError("Current year must be between 1 and 6.");
+    if (year !== null && (!Number.isInteger(year) || year < 1 || year > 10)) {
+      setProfileError("Current year must be between 1 and 10.");
       return false;
     }
     if (graduationYear !== null && (!Number.isInteger(graduationYear) || graduationYear < 2020 || graduationYear > 2100)) {
@@ -1280,6 +1305,11 @@ const validateProfileStep = () => {
 const goToNextProfileStep = () => {
   if (validateProfileStep()) setProfileStep((step) => Math.min(step + 1, 2));
 };
+  const standalonePage = new URLSearchParams(window.location.search).get("page");
+  if (standalonePage === "community") return <CommunityFeedPage />;
+  if (standalonePage === "ambassadors") return <AmbassadorShowcasePage />;
+  if (standalonePage === "ambassador-admin") return <AmbassadorAdminPage />;
+
   if (dashboardOpen) {
     const submissionTypes = [...new Set(mySubmissions.map((submission) => submission.type))].sort();
     const submissionStatuses = [...new Map(
@@ -1313,15 +1343,51 @@ const goToNextProfileStep = () => {
     const dashboardPages = [
       { name: "Overview", number: "01" },
       { name: "Testimonials", number: "02" },
-      { name: "LinkedIn Contributions", number: "03" },
-      { name: "Referrals", number: "04" },
-      { name: "Campus Ambassador", number: "05" },
-      { name: "My Submissions", number: "06" }, 
-      { name: "My Profile", number: "07" },
+      { name: "Community Feed", number: "03" },
+      { name: "LinkedIn Contributions", number: "04" },
+      { name: "Referrals", number: "05" },
+      { name: "Campus Ambassador", number: "06" },
+      { name: "My Submissions", number: "07" },
+      { name: "My Profile", number: "08" },
+    ];
+
+    const selectDashboardPage = (pageName: string) => {
+      setActiveDashboardPage(pageName);
+      setMobileNavOpen(false);
+      setQuickActionsOpen(false);
+      if (pageName === "My Profile") void loadProfile();
+      if (pageName === "Referrals") void loadReferrals();
+      if (pageName === "My Submissions") void loadMySubmissions();
+      if (pageName === "Campus Ambassador") void loadCampusAmbassadorApplication();
+    };
+
+    const signOut = async () => {
+      try {
+        await fetch(`${API_BASE_URL}/api/auth/logout`, { method: "POST", credentials: "include" });
+      } catch {
+        // Clear the local dashboard state even if the API is temporarily unreachable.
+      } finally {
+        setDashboardOpen(false);
+        setActiveDashboardPage("Overview");
+        setMobileNavOpen(false);
+        setQuickActionsOpen(false);
+        setSignupData({ name: "", email: "", password: "", otp: "", referralCode: "" });
+        setProfile({ name: "", email: "", country: "", state: "", college: "", branch: "", phone: "", degree: "", currentYear: "", courseDurationYears: "", graduationYear: "", linkedinUrl: "", githubUrl: "", skills: "", profileImageUrl: "", referralCode: "", emailVerified: false });
+        setProfileOverview(false);
+        setMySubmissions([]);
+      }
+    };
+
+    const mobileQuickActions = [
+      { title: "Submit Testimonial", page: "Testimonials" },
+      { title: "Apply for Campus Ambassador", page: "Campus Ambassador" },
+      { title: "LinkedIn Post", page: "LinkedIn Contributions" },
+      { title: "Refer a Student", page: "Referrals" },
     ];
 
     const pageDescriptions: Record<string, string> = {
       "Testimonials": "Share your experience and tell your ZenV story.",
+      "Community Feed": "Explore student stories and manage your publishing consent.",
       "LinkedIn Contributions": "Submit your LinkedIn contributions.",
       "Referrals": "Refer students who may be a good fit for ZenV.",
       "Campus Ambassador": "Apply to represent ZenV at your college and build your campus community.",
@@ -1331,6 +1397,34 @@ const goToNextProfileStep = () => {
 
     return (
       <main className={`student-dashboard ${activeDashboardPage === "Overview" ? "peach-overview-shell" : ""}`}>
+        <header className="mobile-dashboard-header">
+          <button className="mobile-dashboard-brand" type="button" onClick={() => selectDashboardPage("Overview")} aria-label="Go to dashboard overview">
+            <img src="/zenv-logo.jpg" alt="" />
+            <span>ZenV</span>
+          </button>
+          <span className="mobile-dashboard-page-title">{activeDashboardPage}</span>
+          <button className="mobile-dashboard-user" type="button" onClick={() => selectDashboardPage("My Profile")} aria-label={`Open ${signupData.name || "student"}'s profile`}>
+            {profile.profileImageUrl ? <img src={profile.profileImageUrl} alt="" /> : (signupData.name || "S").trim().charAt(0).toUpperCase()}
+          </button>
+          <button className="mobile-nav-toggle" type="button" aria-label={mobileNavOpen ? "Close dashboard navigation" : "Open dashboard navigation"} aria-expanded={mobileNavOpen} aria-controls="mobile-dashboard-navigation" onClick={() => setMobileNavOpen((open) => !open)}>
+            <span aria-hidden="true">{mobileNavOpen ? "×" : "☰"}</span>
+          </button>
+        </header>
+
+        {mobileNavOpen && <div className="mobile-nav-backdrop" onClick={() => setMobileNavOpen(false)}>
+          <nav className="mobile-nav-panel" id="mobile-dashboard-navigation" aria-label="Student dashboard navigation" onClick={(event) => event.stopPropagation()}>
+            <div className="mobile-nav-student">
+              <span className="mobile-nav-avatar">{profile.profileImageUrl ? <img src={profile.profileImageUrl} alt="" /> : (signupData.name || "S").trim().charAt(0).toUpperCase()}</span>
+              <span><strong>{signupData.name || "Student"}</strong><small>{signupData.email || ""}</small></span>
+              <button type="button" onClick={() => selectDashboardPage("My Profile")}>My Profile</button>
+            </div>
+            <div className="mobile-nav-links">
+              {dashboardPages.map((page) => <button type="button" key={page.name} className={activeDashboardPage === page.name ? "active" : ""} onClick={() => selectDashboardPage(page.name)}><span>{page.number}</span>{page.name}</button>)}
+            </div>
+            <button className="mobile-nav-signout" type="button" onClick={() => void signOut()}>Sign out</button>
+          </nav>
+        </div>}
+
         <aside className="dashboard-sidebar">
           <a className="dashboard-logo" href="#home" aria-label={PROJECT_TITLE}>
             <img src="/zenv-logo.jpg" alt="ZenV" />
@@ -1346,24 +1440,9 @@ const goToNextProfileStep = () => {
                 className={`dashboard-nav-item ${
                   activeDashboardPage === page.name ? "active" : ""
                 }`}
-                onClick={() => {
-  setActiveDashboardPage(page.name);
-  
-  if (page.name === "My Profile") {
-    void loadProfile();
-  }
-  if (page.name === "Referrals") {
-    void loadReferrals();
-  }
-  if (page.name === "My Submissions") {
-    void loadMySubmissions();
-  }
-  if (page.name === "Campus Ambassador") {
-    void loadCampusAmbassadorApplication();
-  }
-}}
+                onClick={() => selectDashboardPage(page.name)}
               >
-                <span className="nav-icon" aria-hidden="true">{({ Overview: "⌂", Testimonials: "✎", "LinkedIn Contributions": "↗", Referrals: "♧", "Campus Ambassador": "✦", "My Submissions": "≡", "My Profile": "◉" } as Record<string, string>)[page.name]}</span>
+                <span className="nav-icon" aria-hidden="true">{({ Overview: "⌂", Testimonials: "✎", "Community Feed": "◎", "LinkedIn Contributions": "↗", Referrals: "♧", "Campus Ambassador": "✦", "My Submissions": "≡", "My Profile": "◉" } as Record<string, string>)[page.name]}</span>
                 <span className="nav-number">{page.number}</span>
                 <span>{page.name}</span>
               </button>
@@ -1383,7 +1462,7 @@ const goToNextProfileStep = () => {
 
             <button
               className="dashboard-signout"
-              onClick={() => setDashboardOpen(false)}
+              onClick={() => void signOut()}
             >
               Sign out
             </button>
@@ -1452,6 +1531,8 @@ const goToNextProfileStep = () => {
     ) : <p className="overview-loading">{overviewSearchTerm ? "No recent records match your search." : "Your recent contributions and referral activity will appear here."}</p>}
   </section>
 </>
+          ) : activeDashboardPage === "Community Feed" ? (
+  <section><CommunityFeedPage /></section>
           ) : activeDashboardPage === "Testimonials" ? (
             <section className="testimonial-workspace">
               <div className="section-kicker">/ YOUR JOURNEY · YOUR STORY</div>
@@ -1605,6 +1686,13 @@ const goToNextProfileStep = () => {
         </label>
       </div>
 
+      <div className="testimonial-consent-box community-opt-in">
+        <label className="linkedin-consent">
+          <input type="checkbox" checked={testimonialFeedConsent} onChange={(event) => setTestimonialFeedConsent(event.target.checked)} />
+          <span>I give ZenV permission to publish this testimonial video and written experience in the student Community Feed. I can withdraw this permission at any time, which removes the content from the feed. This is optional.</span>
+        </label>
+      </div>
+
       {testimonialError && (
         <p className="form-error">{testimonialError}</p>
       )}
@@ -1743,6 +1831,9 @@ const goToNextProfileStep = () => {
     <div className="section-kicker">/ YOUR COMMUNITY</div>
     <h1>Become a ZenV Campus Ambassador</h1>
     <p className="campus-ambassador-intro">Represent ZenV at your college, connect with students and help build a growing community.</p>
+    <p className="campus-ambassador-intro">Eligibility: students must have a valid current year and course duration. Final-year students cannot apply. Check the current recruitment cycle and your profile details before submitting.</p>
+    {ambassadorData?.cycle && <p className="campus-ambassador-status">{ambassadorData.cycle.season} {ambassadorData.cycle.year} applications: {new Date(ambassadorData.cycle.opensAt).toLocaleDateString()} – {new Date(ambassadorData.cycle.closesAt).toLocaleDateString()}</p>}
+    {ambassadorData && !ambassadorData.cycle && !ambassadorData.application && <p className="campus-ambassador-status">Applications are currently closed. Check back for the next recruitment cycle.</p>}
     {ambassadorLoading ? <div className="campus-ambassador-message">Loading your application...</div> : ambassadorError && !ambassadorData ? (
       <div className="campus-ambassador-alert" role="alert"><p>{ambassadorError}</p><button type="button" onClick={() => void loadCampusAmbassadorApplication()}>Try again</button></div>
     ) : ambassadorData ? (
@@ -1750,6 +1841,7 @@ const goToNextProfileStep = () => {
         {ambassadorSuccess && <p className="campus-ambassador-success" role="status">{ambassadorSuccess}</p>}
         {ambassadorError && <p className="campus-ambassador-error" role="alert">{ambassadorError}</p>}
         {ambassadorData.application && <div className={`campus-ambassador-status status-${ambassadorData.application.status}`}><span>Application status</span><strong>{ambassadorData.application.status.replace(/[_-]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())}</strong>{ambassadorData.application.reviewedAt && <small>Reviewed {new Date(ambassadorData.application.reviewedAt).toLocaleDateString()}</small>}</div>}
+        {ambassadorData.application?.status === "approved" && <label className="campus-ambassador-agreement"><input type="checkbox" checked={ambassadorData.application.publicConsent === true} onChange={async (event) => { try { const response = await fetch(`${API_BASE_URL}/api/campus-ambassador/showcase/consent`, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ consent: event.target.checked }) }); const result = await response.json(); if (!response.ok) throw new Error(result.error); await loadCampusAmbassadorApplication(); } catch (error) { setAmbassadorError(error instanceof Error ? error.message : "Could not update showcase consent."); } }} /><span>I agree to display my name, college, branch and profile photo on the public Campus Ambassador showcase. I can withdraw consent at any time.</span></label>}
         {!ambassadorData.application && <div className="campus-ambassador-status status-new"><strong>You have not applied yet.</strong><span>Complete the application below to tell us about your interest.</span></div>}
         <form className="campus-ambassador-form" onSubmit={submitCampusAmbassadorApplication}>
           <section className="campus-ambassador-card">
@@ -1770,7 +1862,7 @@ const goToNextProfileStep = () => {
             <fieldset disabled={!!ambassadorData.application && ambassadorData.application.status !== "pending"}><legend>Have you participated in organizing college events or activities?</legend><label className="campus-ambassador-radio"><input type="radio" name="ambassador-events" checked={ambassadorOrganizedEvents === true} onChange={() => setAmbassadorOrganizedEvents(true)} required /> Yes</label><label className="campus-ambassador-radio"><input type="radio" name="ambassador-events" checked={ambassadorOrganizedEvents === false} onChange={() => setAmbassadorOrganizedEvents(false)} /> No</label></fieldset>
             <label>LinkedIn profile URL (optional)<input type="url" value={ambassadorLinkedinUrl} onChange={(event) => setAmbassadorLinkedinUrl(event.target.value)} placeholder="https://www.linkedin.com/in/your-name" disabled={!!ambassadorData.application && ambassadorData.application.status !== "pending"} /></label>
             <label className="campus-ambassador-agreement"><input type="checkbox" checked={ambassadorAgreement} onChange={(event) => setAmbassadorAgreement(event.target.checked)} required disabled={!!ambassadorData.application && ambassadorData.application.status !== "pending"} /><span>I agree to take responsibility for representing ZenV professionally and following the Campus Ambassador program guidelines.</span></label>
-            {(!ambassadorData.application || ambassadorData.application.status === "pending") && <button className="campus-ambassador-submit" type="submit" disabled={ambassadorSaving}>{ambassadorSaving ? "Saving application..." : ambassadorData.application ? "Update Application" : "Submit Application"}</button>}
+            {(!ambassadorData.application || ambassadorData.application.status === "pending") && <button className="campus-ambassador-submit" type="submit" disabled={ambassadorSaving || (!ambassadorData.application && !ambassadorData.cycle)}>{ambassadorSaving ? "Saving application..." : ambassadorData.application ? "Update Application" : ambassadorData.cycle ? "Submit Application" : "Applications Closed"}</button>}
           </section>
         </form>
       </>
@@ -1911,7 +2003,7 @@ const goToNextProfileStep = () => {
   <section className="profile-page">
     <div className="section-kicker">/ STUDENT WORKSPACE</div>
     <h1>My Profile</h1>
-    <p>{profileOverview ? "Your student profile and professional details." : "Build your student profile one step at a time."}</p>
+    <p>{profileOverview ? "Your saved personal, academic and professional details." : "Build your student profile one step at a time."}</p>
     {profileError && <p className="profile-error" role="alert">{profileError}</p>}
     {!profileLoading && profilePhotoWidget}
 
@@ -1936,33 +2028,37 @@ const goToNextProfileStep = () => {
           <article className="profile-overview-card">
             <h3>Personal Details</h3>
             <dl className="profile-detail-list">
-              <div><dt>Full name</dt><dd>{profile.name || "—"}</dd></div>
-              <div><dt>Email address</dt><dd>{profile.email || "—"}</dd></div>
-              <div><dt>Phone number</dt><dd>{profile.phone || "—"}</dd></div>
-              <div><dt>Location</dt><dd>{[profile.state, profile.country].filter(Boolean).join(", ") || "—"}</dd></div>
+              <div><dt>Full name</dt><dd>{profile.name || "Not added"}</dd></div>
+              <div><dt>Email address</dt><dd>{profile.email || "Not added"}</dd></div>
+              <div><dt>Email verification</dt><dd>{profile.emailVerified ? "Verified" : "Not verified"}</dd></div>
+              <div><dt>Phone number</dt><dd>{profile.phone || "Not added"}</dd></div>
+              <div><dt>Profile photo</dt><dd>{profile.profileImageUrl ? "Added" : "Not added"}</dd></div>
+              <div><dt>State</dt><dd>{profile.state || "Not added"}</dd></div>
+              <div><dt>Country</dt><dd>{profile.country || "Not added"}</dd></div>
+              <div><dt>Referral code</dt><dd>{profile.referralCode || "Not added"}</dd></div>
             </dl>
           </article>
           <article className="profile-overview-card">
             <h3>Academic Details</h3>
             <dl className="profile-detail-list">
-              <div><dt>College</dt><dd>{profile.college || "—"}</dd></div>
-              <div><dt>Branch</dt><dd>{profile.branch || "—"}</dd></div>
-              <div><dt>Degree</dt><dd>{profile.degree || "—"}</dd></div>
-              <div><dt>Current year</dt><dd>{profile.currentYear ? `Year ${profile.currentYear}` : "—"}</dd></div>
-              <div><dt>Graduation year</dt><dd>{profile.graduationYear || "—"}</dd></div>
+              <div><dt>College</dt><dd>{profile.college || "Not added"}</dd></div>
+              <div><dt>Branch</dt><dd>{profile.branch || "Not added"}</dd></div>
+              <div><dt>Degree</dt><dd>{profile.degree || "Not added"}</dd></div>
+              <div><dt>Current academic year</dt><dd>{profile.currentYear ? `Year ${profile.currentYear}` : "Not added"}</dd></div>
+              <div><dt>Course duration</dt><dd>{profile.courseDurationYears ? `${profile.courseDurationYears} years` : "Not added"}</dd></div>
+              <div><dt>Graduation year</dt><dd>{profile.graduationYear || "Not added"}</dd></div>
             </dl>
           </article>
           <article className="profile-overview-card profile-professional-card">
             <h3>Professional Details</h3>
             <div className="profile-social-links">
-              {profile.linkedinUrl && <a href={profile.linkedinUrl} target="_blank" rel="noreferrer">LinkedIn profile <span aria-hidden="true">↗</span></a>}
-              {profile.githubUrl && <a href={profile.githubUrl} target="_blank" rel="noreferrer">GitHub profile <span aria-hidden="true">↗</span></a>}
-              {!profile.linkedinUrl && !profile.githubUrl && <span className="profile-empty">Add your professional links to share them here.</span>}
+              {profile.linkedinUrl ? <a href={profile.linkedinUrl} target="_blank" rel="noreferrer"><span>LinkedIn profile</span><strong>{profile.linkedinUrl}</strong></a> : <div className="profile-detail-row"><span>LinkedIn profile</span><strong>Not added</strong></div>}
+              {profile.githubUrl ? <a href={profile.githubUrl} target="_blank" rel="noreferrer"><span>GitHub profile</span><strong>{profile.githubUrl}</strong></a> : <div className="profile-detail-row"><span>GitHub profile</span><strong>Not added</strong></div>}
             </div>
             <h4>Skills</h4>
             <div className="profile-skill-tags">
               {profile.skills.split(/[,\n]/).map((skill) => skill.trim()).filter(Boolean).map((skill) => <span className="profile-skill-tag" key={skill}>{skill}</span>)}
-              {!profile.skills.trim() && <span className="profile-empty">No skills added yet.</span>}
+              {!profile.skills.trim() && <span className="profile-empty">Not added</span>}
             </div>
           </article>
         </div>
@@ -1989,7 +2085,8 @@ const goToNextProfileStep = () => {
           <div className="profile-field"><label htmlFor="profile-college">College</label><input id="profile-college" value={profile.college} onChange={(event) => setProfile({ ...profile, college: event.target.value })} placeholder="Enter college name" /></div>
           <div className="profile-field"><label htmlFor="profile-branch">Branch</label><input id="profile-branch" value={profile.branch} onChange={(event) => setProfile({ ...profile, branch: event.target.value })} placeholder="e.g. CSE, ECE" /></div>
           <div className="profile-field"><label htmlFor="profile-degree">Degree</label><input id="profile-degree" value={profile.degree} onChange={(event) => setProfile({ ...profile, degree: event.target.value })} placeholder="e.g. B.Tech" /></div>
-          <div className="profile-field"><label htmlFor="profile-year">Current Year</label><input id="profile-year" type="number" min="1" max="6" value={profile.currentYear} onChange={(event) => setProfile({ ...profile, currentYear: event.target.value })} placeholder="e.g. 3" /></div>
+          <div className="profile-field"><label htmlFor="profile-year">Current Year</label><input id="profile-year" type="number" min="1" max="10" value={profile.currentYear} onChange={(event) => setProfile({ ...profile, currentYear: event.target.value })} placeholder="e.g. 3" /></div>
+          <div className="profile-field"><label htmlFor="profile-duration">Course Duration (years)</label><input id="profile-duration" type="number" min="2" max="10" value={profile.courseDurationYears} onChange={(event) => setProfile({ ...profile, courseDurationYears: event.target.value })} placeholder="e.g. 4" /></div>
           <div className="profile-field"><label htmlFor="profile-graduation">Graduation Year</label><input id="profile-graduation" type="number" min="2020" max="2100" value={profile.graduationYear} onChange={(event) => setProfile({ ...profile, graduationYear: event.target.value })} placeholder="e.g. 2028" /></div>
         </div>}
 
@@ -2031,6 +2128,12 @@ const goToNextProfileStep = () => {
 
 
         </section>
+        {quickActionsOpen && <div className="mobile-quick-backdrop" onClick={() => setQuickActionsOpen(false)}>
+          <div className="mobile-quick-action-menu" id="mobile-quick-action-menu" role="menu" aria-label="Quick actions" onClick={(event) => event.stopPropagation()}>
+            {mobileQuickActions.map((action, index) => <button type="button" role="menuitem" key={action.title} onClick={() => selectDashboardPage(action.page)}><span aria-hidden="true">{["✎", "✦", "↗", "♧"][index]}</span>{action.title}</button>)}
+          </div>
+        </div>}
+        <button className={`mobile-quick-action-toggle ${quickActionsOpen ? "is-open" : ""}`} type="button" aria-label={quickActionsOpen ? "Close quick actions" : "Open quick actions"} aria-expanded={quickActionsOpen} aria-controls="mobile-quick-action-menu" onClick={() => setQuickActionsOpen((open) => !open)}><span aria-hidden="true">{quickActionsOpen ? "×" : "+"}</span></button>
       </main>
     );
   }
@@ -2406,6 +2509,9 @@ const goToNextProfileStep = () => {
         <div className="footer-links">
           <a href="#about">About</a>
           <a href="#experiences">Experiences</a>
+          <a href="/?page=community">Community Feed</a>
+          <a href="/?page=ambassadors">Campus Ambassadors</a>
+          <a href="/?page=ambassador-admin">Program Admin</a>
           <a href="#journey">How it works</a>
           <a href="#home">Back to top ↑</a>
         </div>
@@ -2792,7 +2898,9 @@ const goToNextProfileStep = () => {
         <label htmlFor="onboarding-degree">Degree</label>
         <input id="onboarding-degree" value={profile.degree} onChange={(event) => setProfile({ ...profile, degree: event.target.value })} placeholder="e.g. B.Tech" />
         <label htmlFor="onboarding-year">Current year</label>
-        <input id="onboarding-year" type="number" min="1" max="6" value={profile.currentYear} onChange={(event) => setProfile({ ...profile, currentYear: event.target.value })} placeholder="e.g. 3" />
+        <input id="onboarding-year" type="number" min="1" max="10" value={profile.currentYear} onChange={(event) => setProfile({ ...profile, currentYear: event.target.value })} placeholder="e.g. 3" />
+        <label htmlFor="onboarding-duration">Course duration (years)</label>
+        <input id="onboarding-duration" type="number" min="2" max="10" value={profile.courseDurationYears} onChange={(event) => setProfile({ ...profile, courseDurationYears: event.target.value })} placeholder="e.g. 4" />
         <label htmlFor="onboarding-graduation">Graduation year</label>
         <input id="onboarding-graduation" type="number" min="2020" max="2100" value={profile.graduationYear} onChange={(event) => setProfile({ ...profile, graduationYear: event.target.value })} placeholder="e.g. 2028" />
       </div>}
