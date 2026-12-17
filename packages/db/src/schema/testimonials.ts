@@ -9,6 +9,7 @@ import {
 } from "drizzle-orm/pg-core";
 
 import { students } from "./auth";
+import { admins } from "./admins";
 
 export const testimonialSubmissions = pgTable( 
   "testimonial_submissions",
@@ -38,6 +39,10 @@ export const testimonialSubmissions = pgTable(
     reviewedAt: timestamp("reviewed_at", {
       withTimezone: true,
     }),
+
+    reviewedByStudentId: uuid("reviewed_by_student_id").references(() => students.id, { onDelete: "set null" }),
+
+    reviewedByAdminId: uuid("reviewed_by_admin_id").references(() => admins.id, { onDelete: "set null" }),
 
     createdAt: timestamp("created_at", { 
       withTimezone: true,
