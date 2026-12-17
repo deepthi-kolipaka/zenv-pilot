@@ -1,9 +1,11 @@
 
 import { config } from "dotenv";
+import nodemailer from "nodemailer";
+import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { OAuth2Client } from "google-auth-library";
-import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import {
   createHmac,
   randomBytes,
@@ -11,13 +13,14 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { v2 as cloudinary } from "cloudinary";
+import { alias } from "drizzle-orm/pg-core";
 
-// Support running from either the repository root or apps/api.
-config({ path: "apps/api/.env" });
-config();
+// Resolve the API environment file relative to this module, independent of cwd.
+config({ path: fileURLToPath(new URL(".env", import.meta.url)) });
 
 const { db } = await import("../../packages/db/src/index.ts");
 const { emailOtps, students } = await import("../../packages/db/src/schema/auth.ts");
+const { admins } = await import("../../packages/db/src/schema/admins.ts");
 const { linkedinSubmissions } = await import("../../packages/db/src/schema/linkedin.ts");
 const { testimonialSubmissions } = await import("../../packages/db/src/schema/testimonials.ts");
 const { campusAmbassadorApplications } = await import("../../packages/db/src/schema/campus-ambassador.ts");
@@ -26,6 +29,7 @@ const { ambassadorCycles, ambassadorCollegeCapacity } = await import("../../pack
 const { ambassadorProfiles, ambassadorCycleApplications, ambassadorCycleProfiles } = await import("../../packages/db/src/schema/ambassador-program.ts");
 
 const FEED_CONSENT_VERSION = "community-feed-v1";
+const INITIAL_ADMIN_EMAIL = "deepthikolipakaaa@gmail.com";
 const FEED_CONSENT_TEXT = "I give ZenV permission to publish this testimonial video and written experience in the student Community Feed. I can withdraw this permission at any time, which removes the content from the feed. This is optional.";
 const WRITTEN_REVIEW_CONSENT_TEXT = "I give ZenV permission to publish this written review in the student Community Feed. I can withdraw this permission at any time, which removes the content from the feed. This is optional.";
 const AMBASSADOR_PUBLIC_CONSENT_VERSION = "ambassador-profile-v1";
@@ -45,17 +49,25 @@ const googleClient = new OAuth2Client(
   process.env.GOOGLE_CLIENT_ID
 );
 
-// Used separately for sending OTP emails through Gmail API.
-const gmailOAuthClient = new OAuth2Client(
-  process.env.GOOGLE_CLIENT_ID,
-  process.env.GOOGLE_CLIENT_SECRET
-);
-
-const gmailApiConfigured =
-  !!process.env.GOOGLE_CLIENT_ID &&
-  !!process.env.GOOGLE_CLIENT_SECRET &&
-  !!process.env.GMAIL_REFRESH_TOKEN &&
+const brevoSmtpConfigured =
+  !!process.env.BREVO_SMTP_HOST &&
+  !!process.env.BREVO_SMTP_PORT &&
+  !!process.env.BREVO_SMTP_USER &&
+  !!process.env.BREVO_SMTP_PASS &&
   !!process.env.GMAIL_FROM_EMAIL;
+const smtpPort = Number(process.env.BREVO_SMTP_PORT);
+const brevoSmtpTransport = brevoSmtpConfigured
+  ? nodemailer.createTransport({
+      host: process.env.BREVO_SMTP_HOST,
+      port: smtpPort,
+      secure: smtpPort === 465,
+      auth: {
+        user: process.env.BREVO_SMTP_USER,
+        pass: process.env.BREVO_SMTP_PASS,
+      },
+    })
+  : null;
+const emailDeliveryConfigured = brevoSmtpConfigured;
 
 const otpSecret = process.env.OTP_HASH_SECRET;
 const otpTtlMinutes = 10;
@@ -71,6 +83,7 @@ const allowedProfilePhotoTypes = new Set([
 ]);
 
 const SESSION_DURATION = 7 * 24 * 60 * 60; // 7 days
+const ADMIN_SESSION_COOKIE = "zenv_admin_session";
 
 function createSessionToken(studentId: string): string {
   const secret = process.env.SESSION_SECRET;
@@ -149,21 +162,40 @@ function getSessionStudentId(c: any): string | null {
   }
 }
 
-async function isConfiguredAdmin(studentId: string): Promise<boolean> {
-  const adminEmails = (process.env.ADMIN_EMAILS ?? "")
-    .split(",")
-    .map((email) => email.trim().toLowerCase())
-    .filter(Boolean);
+function createAdminSessionToken(adminId: string): string {
+  const secret = process.env.ADMIN_SESSION_SECRET;
+  if (!secret || secret.length < 32) throw new Error("ADMIN_SESSION_SECRET must contain at least 32 characters.");
+  const payload = Buffer.from(JSON.stringify({ adminId, expiresAt: Math.floor(Date.now() / 1000) + SESSION_DURATION })).toString("base64url");
+  const signature = createHmac("sha256", secret).update(payload).digest("base64url");
+  return `${payload}.${signature}`;
+}
 
-  if (adminEmails.length === 0) return false;
+function setAdminSessionCookie(c: any, adminId: string) {
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  c.header("Set-Cookie", `${ADMIN_SESSION_COOKIE}=${createAdminSessionToken(adminId)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DURATION}${secure}`);
+}
 
-  const [student] = await db
-    .select({ email: students.email })
-    .from(students)
-    .where(eq(students.id, studentId))
-    .limit(1);
+function getSessionAdminId(c: any): string | null {
+  const secret = process.env.ADMIN_SESSION_SECRET;
+  if (!secret || secret.length < 32) return null;
+  const token = (c.req.header("Cookie") ?? "").split(";").map((part: string) => part.trim()).find((part: string) => part.startsWith(`${ADMIN_SESSION_COOKIE}=`))?.slice(ADMIN_SESSION_COOKIE.length + 1);
+  if (!token) return null;
+  const [payload, signature] = token.split(".");
+  if (!payload || !signature) return null;
+  const expected = Buffer.from(createHmac("sha256", secret).update(payload).digest("base64url"));
+  const actual = Buffer.from(signature);
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return typeof data.adminId === "string" && typeof data.expiresAt === "number" && data.expiresAt >= Math.floor(Date.now() / 1000) ? data.adminId : null;
+  } catch { return null; }
+}
 
-  return !!student && adminEmails.includes(student.email.toLowerCase());
+async function requireAdmin(c: any): Promise<string | null> {
+  const adminId = getSessionAdminId(c);
+  if (!adminId) return null;
+  const [admin] = await db.select({ id: admins.id, role: admins.role, email: admins.email }).from(admins).where(eq(admins.id, adminId)).limit(1);
+  return admin?.role === "admin" && admin.email === INITIAL_ADMIN_EMAIL ? admin.id : null;
 }
 
 function validateCampusApplication(data: Record<string, unknown>) {
@@ -274,6 +306,186 @@ app.use(
   })
 );
 
+app.get("/api/admin/session", async (c) => {
+  const adminId = await requireAdmin(c);
+  if (!adminId) return c.json({ error: "Admin access required." }, 401);
+  const [admin] = await db.select({ id: admins.id, name: admins.name, email: admins.email, role: admins.role }).from(admins).where(eq(admins.id, adminId)).limit(1);
+  return c.json({ admin });
+});
+
+app.get("/api/admin/bootstrap-status", async (c) => {
+  const [{ value } = { value: 0 }] = await db.select({ value: count() }).from(admins);
+  return c.json({ available: value === 0 && !!process.env.ADMIN_BOOTSTRAP_SECRET && process.env.ADMIN_BOOTSTRAP_SECRET.length >= 32 && !!process.env.ADMIN_SESSION_SECRET && process.env.ADMIN_SESSION_SECRET.length >= 32 });
+});
+
+app.post("/api/admin/bootstrap", async (c) => {
+  const configuredSecret = process.env.ADMIN_BOOTSTRAP_SECRET;
+  if (!configuredSecret || configuredSecret.length < 32 || !process.env.ADMIN_SESSION_SECRET || process.env.ADMIN_SESSION_SECRET.length < 32) return c.json({ error: "Admin bootstrap is not configured." }, 503);
+  const data = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  const suppliedSecret = typeof data.bootstrapSecret === "string" ? data.bootstrapSecret : "";
+  const supplied = Buffer.from(suppliedSecret);
+  const expected = Buffer.from(configuredSecret);
+  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return c.json({ error: "Invalid bootstrap credentials." }, 403);
+  const [{ value: adminCount } = { value: 0 }] = await db.select({ value: count() }).from(admins);
+  if (adminCount > 0) return c.json({ error: "Bootstrap is permanently closed because an administrator already exists." }, 410);
+  const email = normalizeEmail(data.email);
+  const name = typeof data.name === "string" ? data.name.trim() : "";
+  const password = typeof data.password === "string" ? data.password : "";
+  if (email !== INITIAL_ADMIN_EMAIL) return c.json({ error: `The initial admin email must be ${INITIAL_ADMIN_EMAIL}.` }, 400);
+  if (name.length < 2 || name.length > 150) return c.json({ error: "Name must be 2 to 150 characters." }, 400);
+  if (password.length < 12 || password.length > 128) return c.json({ error: "Choose a password between 12 and 128 characters." }, 400);
+  try {
+    const passwordHash = await Bun.password.hash(password);
+    const [admin] = await db.insert(admins).values({ name, email, passwordHash, role: "admin" }).returning({ id: admins.id, name: admins.name, email: admins.email, role: admins.role });
+    if (!admin) return c.json({ error: "Could not create administrator." }, 500);
+    setAdminSessionCookie(c, admin.id);
+    return c.json({ admin }, 201);
+  } catch (error) {
+    console.error("Admin bootstrap failed:", error);
+    return c.json({ error: "Bootstrap has already been used or could not create the account." }, 409);
+  }
+});
+
+app.post("/api/admin/login", async (c) => {
+  if (!process.env.ADMIN_SESSION_SECRET || process.env.ADMIN_SESSION_SECRET.length < 32) return c.json({ error: "Admin login is not configured." }, 503);
+  const data = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  const email = normalizeEmail(data.email);
+  const password = typeof data.password === "string" ? data.password : "";
+  if (!email || !password || password.length > 128) return c.json({ error: "Enter a valid email and password." }, 400);
+  if (email !== INITIAL_ADMIN_EMAIL) return c.json({ error: "Invalid email or password." }, 401);
+  const [admin] = await db.select().from(admins).where(eq(admins.email, email)).limit(1);
+  const validPassword = admin ? await Bun.password.verify(password, admin.passwordHash).catch(() => false) : false;
+  if (!admin || admin.role !== "admin" || !validPassword) return c.json({ error: "Invalid email or password." }, 401);
+  setAdminSessionCookie(c, admin.id);
+  return c.json({ admin: { id: admin.id, name: admin.name, email: admin.email, role: admin.role } });
+});
+
+app.post("/api/admin/logout", (c) => {
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  c.header("Set-Cookie", `${ADMIN_SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
+  return c.json({ success: true });
+});
+
+app.get("/api/admin/overview", async (c) => {
+  if (!(await requireAdmin(c))) return c.json({ error: "Admin access required." }, 403);
+  try {
+    const referrer = alias(students, "referrer");
+    const [studentCount, testimonialPending, testimonialApproved, testimonialRejected, linkedinCount, pendingReferrals, recentTestimonials, recentLinkedin] = await Promise.all([
+      db.select({ value: count() }).from(students),
+      db.select({ value: count() }).from(testimonialSubmissions).where(eq(testimonialSubmissions.status, "pending")),
+      db.select({ value: count() }).from(testimonialSubmissions).where(eq(testimonialSubmissions.status, "approved")),
+      db.select({ value: count() }).from(testimonialSubmissions).where(eq(testimonialSubmissions.status, "rejected")),
+      db.select({ value: count() }).from(linkedinSubmissions),
+      db.select({ value: count() }).from(students).where(sql`${students.referredByStudentId} IS NOT NULL AND ${students.emailVerified} = false`),
+      db.select({ id: testimonialSubmissions.id, type: sql<string>`'Testimonial'`, createdAt: testimonialSubmissions.createdAt, name: students.name, status: testimonialSubmissions.status }).from(testimonialSubmissions).innerJoin(students, eq(testimonialSubmissions.studentId, students.id)).orderBy(desc(testimonialSubmissions.createdAt)).limit(8),
+      db.select({ id: linkedinSubmissions.id, type: sql<string>`'LinkedIn'`, createdAt: linkedinSubmissions.createdAt, name: students.name, status: linkedinSubmissions.status }).from(linkedinSubmissions).innerJoin(students, eq(linkedinSubmissions.studentId, students.id)).orderBy(desc(linkedinSubmissions.createdAt)).limit(8),
+    ]);
+    return c.json({ stats: {
+      students: studentCount[0]?.value ?? 0,
+      testimonialsPending: testimonialPending[0]?.value ?? 0,
+      testimonialsApproved: testimonialApproved[0]?.value ?? 0,
+      testimonialsRejected: testimonialRejected[0]?.value ?? 0,
+      linkedin: linkedinCount[0]?.value ?? 0,
+      referralsPending: pendingReferrals[0]?.value ?? 0,
+    }, activity: [...recentTestimonials, ...recentLinkedin].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, 8) });
+  } catch (error) {
+    console.error("Admin overview failed:", error);
+    return c.json({ error: "Could not load dashboard overview." }, 500);
+  }
+});
+
+app.get("/api/admin/testimonials", async (c) => {
+  if (!(await requireAdmin(c))) return c.json({ error: "Admin access required." }, 403);
+  const status = c.req.query("status");
+  const rows = await db.select({ id: testimonialSubmissions.id, studentId: students.id, name: students.name, email: students.email, college: students.college,
+    experience: testimonialSubmissions.experience, videoUrl: testimonialSubmissions.videoUrl, consentImageUrl: testimonialSubmissions.consentImageUrl,
+    consentGiven: testimonialSubmissions.consentGiven, consentAt: testimonialSubmissions.consentAt, status: testimonialSubmissions.status,
+    adminNote: testimonialSubmissions.adminNote, reviewedAt: testimonialSubmissions.reviewedAt, reviewedByAdminId: testimonialSubmissions.reviewedByAdminId, createdAt: testimonialSubmissions.createdAt })
+    .from(testimonialSubmissions).innerJoin(students, eq(testimonialSubmissions.studentId, students.id))
+    .where(status && ["pending", "approved", "rejected"].includes(status) ? eq(testimonialSubmissions.status, status) : undefined)
+    .orderBy(desc(testimonialSubmissions.createdAt)).limit(200);
+  return c.json({ submissions: rows });
+});
+
+app.patch("/api/admin/testimonials/:id", async (c) => {
+  const reviewerId = await requireAdmin(c);
+  if (!reviewerId) return c.json({ error: "Admin access required." }, 403);
+  const data = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  if (data.status !== "approved" && data.status !== "rejected") return c.json({ error: "Status must be approved or rejected." }, 400);
+  if (typeof data.adminNote !== "string" || data.adminNote.trim().length > 1000 || (data.status === "rejected" && !data.adminNote.trim())) return c.json({ error: "Add a rejection reason of up to 1000 characters." }, 400);
+  const [submission] = await db.update(testimonialSubmissions).set({ status: data.status, adminNote: data.adminNote.trim() || null, reviewedAt: new Date(), reviewedByAdminId: reviewerId })
+    .where(and(eq(testimonialSubmissions.id, c.req.param("id")), eq(testimonialSubmissions.status, "pending")))
+    .returning({ id: testimonialSubmissions.id, status: testimonialSubmissions.status, adminNote: testimonialSubmissions.adminNote, reviewedAt: testimonialSubmissions.reviewedAt });
+  return submission ? c.json({ submission }) : c.json({ error: "Pending testimonial not found or already reviewed." }, 409);
+});
+
+app.get("/api/admin/linkedin", async (c) => {
+  if (!(await requireAdmin(c))) return c.json({ error: "Admin access required." }, 403);
+  const status = c.req.query("status");
+  const rows = await db.select({ id: linkedinSubmissions.id, name: students.name, email: students.email, college: students.college,
+    postUrl: linkedinSubmissions.postUrl, description: linkedinSubmissions.description, consentGiven: linkedinSubmissions.consentGiven,
+    consentAt: linkedinSubmissions.consentAt, status: linkedinSubmissions.status, adminNote: linkedinSubmissions.adminNote,
+    reviewedAt: linkedinSubmissions.reviewedAt, createdAt: linkedinSubmissions.createdAt }).from(linkedinSubmissions)
+    .innerJoin(students, eq(linkedinSubmissions.studentId, students.id))
+    .where(status && ["pending", "approved", "rejected"].includes(status) ? eq(linkedinSubmissions.status, status) : undefined)
+    .orderBy(desc(linkedinSubmissions.createdAt)).limit(200);
+  return c.json({ submissions: rows });
+});
+
+app.patch("/api/admin/linkedin/:id", async (c) => {
+  const reviewerId = await requireAdmin(c);
+  if (!reviewerId) return c.json({ error: "Admin access required." }, 403);
+  const data = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  if (data.status !== "approved" && data.status !== "rejected") return c.json({ error: "Status must be approved or rejected." }, 400);
+  if (typeof data.adminNote !== "string" || data.adminNote.trim().length > 1000 || (data.status === "rejected" && !data.adminNote.trim())) return c.json({ error: "Add a rejection reason of up to 1000 characters." }, 400);
+  const [submission] = await db.update(linkedinSubmissions).set({ status: data.status, adminNote: data.adminNote.trim() || null, reviewedAt: new Date(), reviewedByAdminId: reviewerId })
+    .where(and(eq(linkedinSubmissions.id, c.req.param("id")), eq(linkedinSubmissions.status, "pending")))
+    .returning({ id: linkedinSubmissions.id, status: linkedinSubmissions.status, adminNote: linkedinSubmissions.adminNote, reviewedAt: linkedinSubmissions.reviewedAt });
+  return submission ? c.json({ submission }) : c.json({ error: "Pending LinkedIn submission not found or already reviewed." }, 409);
+});
+
+app.get("/api/admin/students", async (c) => {
+  if (!(await requireAdmin(c))) return c.json({ error: "Admin access required." }, 403);
+  const search = (c.req.query("search") ?? "").trim().slice(0, 100);
+  const rows = await db.select({ id: students.id, name: students.name, email: students.email, emailVerified: students.emailVerified,
+    college: students.college, branch: students.branch, degree: students.degree, currentYear: students.currentYear, phone: students.phone,
+    createdAt: students.createdAt }).from(students)
+    .where(search ? sql`(${students.name} ILIKE ${`%${search}%`} OR ${students.email} ILIKE ${`%${search}%`})` : undefined)
+    .orderBy(desc(students.createdAt)).limit(200);
+  return c.json({ students: rows });
+});
+
+app.get("/api/admin/students/:id/submissions", async (c) => {
+  if (!(await requireAdmin(c))) return c.json({ error: "Admin access required." }, 403);
+  const id = c.req.param("id");
+  const [testimonials, linkedin, ambassador, cycleAmbassador] = await Promise.all([
+    db.select({ id: testimonialSubmissions.id, type: sql<string>`'Testimonial'`, status: testimonialSubmissions.status, submittedAt: testimonialSubmissions.createdAt, note: testimonialSubmissions.adminNote }).from(testimonialSubmissions).where(eq(testimonialSubmissions.studentId, id)),
+    db.select({ id: linkedinSubmissions.id, type: sql<string>`'LinkedIn'`, status: linkedinSubmissions.status, submittedAt: linkedinSubmissions.createdAt, note: linkedinSubmissions.adminNote }).from(linkedinSubmissions).where(eq(linkedinSubmissions.studentId, id)),
+    db.select({ id: campusAmbassadorApplications.id, type: sql<string>`'Campus Ambassador'`, status: campusAmbassadorApplications.status, submittedAt: campusAmbassadorApplications.createdAt, note: campusAmbassadorApplications.adminNote }).from(campusAmbassadorApplications).where(eq(campusAmbassadorApplications.studentId, id)),
+    db.select({ id: ambassadorCycleApplications.id, type: sql<string>`'Ambassador cycle'`, status: ambassadorCycleApplications.status, submittedAt: ambassadorCycleApplications.createdAt, note: ambassadorCycleApplications.adminNote }).from(ambassadorCycleApplications).where(eq(ambassadorCycleApplications.studentId, id)),
+  ]);
+  return c.json({ submissions: [...testimonials, ...linkedin, ...ambassador, ...cycleAmbassador].sort((a, b) => b.submittedAt.getTime() - a.submittedAt.getTime()) });
+});
+
+app.get("/api/admin/referrals", async (c) => {
+  if (!(await requireAdmin(c))) return c.json({ error: "Admin access required." }, 403);
+  const referrer = alias(students, "referrer");
+  const rows = await db.select({ id: students.id, name: students.name, email: students.email, emailVerified: students.emailVerified,
+    createdAt: students.createdAt, referrerName: referrer.name, referrerEmail: referrer.email })
+    .from(students).innerJoin(referrer, eq(referrer.id, students.referredByStudentId))
+    .orderBy(desc(students.createdAt)).limit(200);
+  return c.json({ referrals: rows });
+});
+
+app.get("/api/admin/community", async (c) => {
+  if (!(await requireAdmin(c))) return c.json({ error: "Admin access required." }, 403);
+  const posts = await db.select({ id: communityPosts.id, studentName: students.name, studentEmail: students.email,
+    experience: communityPosts.experience, videoUrl: communityPosts.videoUrl, publicationStatus: communityPosts.publicationStatus,
+    consentWithdrawnAt: communityPosts.consentWithdrawnAt, createdAt: communityPosts.createdAt }).from(communityPosts)
+    .innerJoin(students, eq(communityPosts.studentId, students.id)).orderBy(desc(communityPosts.createdAt)).limit(200);
+  return c.json({ posts });
+});
+
 app.get("/", (c) =>
   c.json({ message: "Welcome to the ZenV Student Pilot API" })
 );
@@ -366,9 +578,7 @@ app.get("/api/campus-ambassador/cycles", async (c) => {
 });
 
 app.get("/api/admin/campus-ambassador/cycles", async (c) => {
-  const studentId = getSessionStudentId(c);
-  if (!studentId) return c.json({ error: "Please log in first." }, 401);
-  if (!(await isConfiguredAdmin(studentId))) return c.json({ error: "Admin access required." }, 403);
+  if (!(await requireAdmin(c))) return c.json({ error: "Admin access required." }, 401);
   const cycles = await db.select().from(ambassadorCycles).orderBy(desc(ambassadorCycles.opensAt));
   return c.json({ cycles });
 });
@@ -418,9 +628,7 @@ app.post("/api/campus-ambassador/showcase/consent", async (c) => {
 });
 
 app.put("/api/admin/campus-ambassador/cycles", async (c) => {
-  const studentId = getSessionStudentId(c);
-  if (!studentId) return c.json({ error: "Please log in first." }, 401);
-  if (!(await isConfiguredAdmin(studentId))) return c.json({ error: "Admin access required." }, 403);
+  if (!(await requireAdmin(c))) return c.json({ error: "Admin access required." }, 401);
   const data = await c.req.json().catch(() => ({})) as Record<string, unknown>;
   const season = data.season;
   const year = Number(data.year);
@@ -433,9 +641,7 @@ app.put("/api/admin/campus-ambassador/cycles", async (c) => {
 });
 
 app.post("/api/admin/campus-ambassador/capacity", async (c) => {
-  const studentId = getSessionStudentId(c);
-  if (!studentId) return c.json({ error: "Please log in first." }, 401);
-  if (!(await isConfiguredAdmin(studentId))) return c.json({ error: "Admin access required." }, 403);
+  if (!(await requireAdmin(c))) return c.json({ error: "Admin access required." }, 401);
   const data = await c.req.json().catch(() => ({})) as Record<string, unknown>;
   const cycleId = typeof data.cycleId === "string" ? data.cycleId : "";
   const collegeName = typeof data.collegeName === "string" ? data.collegeName.trim() : "";
@@ -474,86 +680,72 @@ function normalizeEmail(value: unknown): string | null {
     : null;
 }
 
-// Send OTP using Gmail API and OAuth2.
+// Send OTP only through the configured Brevo SMTP transport.
 async function sendOtp(email: string, code: string) {
-  if (!gmailApiConfigured) {
-    throw new Error("Gmail API email delivery is not configured.");
+  if (!brevoSmtpTransport) {
+    throw new Error("Brevo SMTP email delivery is not configured.");
   }
 
+  const subject = "Your ZenV verification code";
+  const html = `
+    <div style="font-family: Arial, sans-serif; padding: 20px;">
+      <h2>Welcome to ZenV Student Pilot</h2>
+      <p>Your email verification code is:</p>
+      <p style="font-size: 28px; font-weight: bold; letter-spacing: 8px; color: #2563eb;">${code}</p>
+      <p>This code expires in ${otpTtlMinutes} minutes.</p>
+      <p>If you did not request this code, you can ignore this email.</p>
+    </div>
+  `;
+
+  console.info("[otp-email] SMTP send attempt.");
   try {
-    gmailOAuthClient.setCredentials({
-      refresh_token: process.env.GMAIL_REFRESH_TOKEN,
+    const result = await brevoSmtpTransport.sendMail({
+      from: `ZenV Student Pilot <${process.env.GMAIL_FROM_EMAIL}>`,
+      to: email,
+      subject,
+      html,
     });
 
-    const accessToken = await gmailOAuthClient.getAccessToken();
+    const matchesRecipient = (recipient: unknown) => {
+      const address =
+        recipient && typeof recipient === "object" && "address" in recipient
+          ? recipient.address
+          : recipient;
+      return typeof address === "string" && address.toLowerCase() === email;
+    };
+    const acceptedForRecipient = result.accepted.some(matchesRecipient);
+    const rejectedForRecipient = result.rejected.some(matchesRecipient);
+    const responseCode = Number(result.response.match(/^\s*(\d{3})/)?.[1]);
+    const smtpAccepted = acceptedForRecipient && !rejectedForRecipient &&
+      Number.isInteger(responseCode) && responseCode >= 200 && responseCode < 300;
 
-    if (!accessToken.token) {
-      throw new Error("Could not obtain Gmail API access token.");
+    console.info("[otp-email] SMTP result.", {
+      recipientAccepted: acceptedForRecipient,
+      recipientRejected: rejectedForRecipient,
+      acceptedCount: result.accepted.length,
+      rejectedCount: result.rejected.length,
+      responseCode: Number.isInteger(responseCode) ? responseCode : null,
+      status: smtpAccepted ? "accepted_by_smtp" : "not_accepted",
+    });
+
+    if (!smtpAccepted) {
+      throw new Error("SMTP did not accept the OTP recipient.");
     }
-
-    const subject = "Your ZenV verification code";
-
-    const html = `
-      <div style="font-family: Arial, sans-serif; padding: 20px;">
-        <h2>Welcome to ZenV Student Pilot</h2>
-        <p>Your email verification code is:</p>
-
-        <p style="
-          font-size: 28px;
-          font-weight: bold;
-          letter-spacing: 8px;
-          color: #2563eb;
-        ">
-          ${code}
-        </p>
-
-        <p>This code expires in ${otpTtlMinutes} minutes.</p>
-
-        <p>
-          If you did not request this code, you can ignore this email.
-        </p>
-      </div>
-    `;
-
-    const message = [
-      `From: "ZenV Student Pilot" <${process.env.GMAIL_FROM_EMAIL}>`,
-      `To: ${email}`,
-      `Subject: ${subject}`,
-      "MIME-Version: 1.0",
-      'Content-Type: text/html; charset="UTF-8"',
-      "Content-Transfer-Encoding: 8bit",
-      "",
-      html,
-    ].join("\r\n");
-
-    const rawMessage = Buffer.from(message).toString("base64url");
-
-    const response = await fetch(
-      "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken.token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          raw: rawMessage,
-        }),
-      }
-    );
-
-    if (!response.ok) {
-      const errorDetails = await response.text();
-
-      console.error("Gmail API rejected the email:", errorDetails);
-
-      throw new Error("Gmail API email delivery failed.");
-    }
-
-    console.log(`OTP email sent successfully to ${email}`);
   } catch (error) {
-    console.error("Gmail API email delivery failed:", error);
-
+    const details = error && typeof error === "object"
+      ? error as { code?: unknown; responseCode?: unknown; command?: unknown }
+      : {};
+    const safeCode = typeof details.code === "string" && /^[A-Z0-9_]{1,32}$/.test(details.code)
+      ? details.code
+      : null;
+    const safeCommand = typeof details.command === "string" && /^[A-Z0-9_]{1,32}$/i.test(details.command)
+      ? details.command
+      : null;
+    console.error("[otp-email] SMTP send failed or recipient was not accepted.", {
+      code: safeCode,
+      responseCode: typeof details.responseCode === "number" ? details.responseCode : null,
+      command: safeCommand,
+    });
     throw new Error("Could not send verification email.");
   }
 }
@@ -577,6 +769,9 @@ async function issueOtp(email: string) {
   }
 
   const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
+  if (process.env.NODE_ENV !== "production") {
+    console.log(`[DEV OTP DEBUG] ${code}`);
+  }
   const otpHash = hashOtp(email, code);
   const expiresAt = new Date(Date.now() + otpTtlMinutes * 60_000);
 
@@ -703,7 +898,7 @@ app.post("/api/auth/signup", async (c) => {
     );
   }
 
-  if (!gmailApiConfigured) {
+  if (!emailDeliveryConfigured) {
     return c.json(
       {
         error: "Email delivery is not configured on the server.",
@@ -973,7 +1168,7 @@ app.post("/api/auth/resend", async (c) => {
     });
   }
 
-  if (!gmailApiConfigured || !otpSecret) {
+  if (!emailDeliveryConfigured || !otpSecret) {
     return c.json(
       {
         error: "Email verification is not configured on the server.",
@@ -1704,17 +1899,9 @@ app.put("/api/campus-ambassador/application", async (c) => {
 });
 
 app.get("/api/admin/campus-ambassador/applications", async (c) => {
-  const studentId = getSessionStudentId(c);
-
-  if (!studentId) {
-    return c.json({ error: "Please log in first." }, 401);
-  }
+  if (!(await requireAdmin(c))) return c.json({ error: "Admin access required." }, 401);
 
   try {
-    if (!(await isConfiguredAdmin(studentId))) {
-      return c.json({ error: "Admin access required." }, 403);
-    }
-
     const status = c.req.query("status");
 
     const legacyRows = await db
@@ -1776,16 +1963,8 @@ app.get("/api/admin/campus-ambassador/applications", async (c) => {
 });
 
 app.patch("/api/admin/campus-ambassador/applications/:id", async (c) => {
-  const studentId = getSessionStudentId(c);
-
-  if (!studentId) {
-    return c.json({ error: "Please log in first." }, 401);
-  }
-
   try {
-    if (!(await isConfiguredAdmin(studentId))) {
-      return c.json({ error: "Admin access required." }, 403);
-    }
+    if (!(await requireAdmin(c))) return c.json({ error: "Admin access required." }, 401);
   } catch (error) {
     console.error("Admin authorization failed:", error);
 

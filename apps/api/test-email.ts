@@ -1,30 +1,64 @@
-
 import { config } from "dotenv";
-import { Resend } from "resend";
+import nodemailer from "nodemailer";
+import { fileURLToPath } from "node:url";
 
-config();
+config({ path: fileURLToPath(new URL(".env", import.meta.url)) });
 
-const apiKey = process.env.RESEND_API_KEY;
-const from = process.env.EMAIL_FROM;
-const to = process.env.TEST_EMAIL;
+const smtpHost = process.env.BREVO_SMTP_HOST;
+const smtpPort = Number(process.env.BREVO_SMTP_PORT);
+const smtpUser = process.env.BREVO_SMTP_USER;
+const smtpPassword = process.env.BREVO_SMTP_PASS;
+const sender = process.env.GMAIL_FROM_EMAIL;
+const recipient = process.env.TEST_EMAIL;
 
-if (!apiKey || !from || !to) {
-  throw new Error("Missing RESEND_API_KEY, EMAIL_FROM, or TEST_EMAIL in .env");
+if (!smtpHost || !smtpPort || !smtpUser || !smtpPassword || !sender || !recipient) {
+  throw new Error("Missing Brevo SMTP settings, GMAIL_FROM_EMAIL, or TEST_EMAIL in apps/api/.env");
 }
 
-const resend = new Resend(apiKey);
-
-const { data, error } = await resend.emails.send({
-  from,
-  to: [to],
-  subject: "ZenV Student Pilot - Email Test",
-  html: "<h2>Email test successful!</h2><p>Your ZenV email service is working.</p>",
+const transport = nodemailer.createTransport({
+  host: smtpHost,
+  port: smtpPort,
+  secure: smtpPort === 465,
+  auth: { user: smtpUser, pass: smtpPassword },
 });
 
-if (error) {
-  console.error("Email sending failed:", error);
-  process.exit(1);
-}
+try {
+  const result = await transport.sendMail({
+    from: `ZenV Student Pilot <${sender}>`,
+    to: recipient,
+    subject: "ZenV Student Pilot - Email Test",
+    text: "This is a ZenV email delivery test.",
+  });
 
-console.log("Test email sent successfully!");
-console.log("Email ID:", data?.id);
+  const matchesRecipient = (item: unknown) => {
+    const address =
+      item && typeof item === "object" && "address" in item ? item.address : item;
+    return typeof address === "string" && address.toLowerCase() === recipient.toLowerCase();
+  };
+  const recipientAccepted = result.accepted.some(matchesRecipient);
+  const recipientRejected = result.rejected.some(matchesRecipient);
+  const responseCode = Number(result.response.match(/^\s*(\d{3})/)?.[1]);
+  if (!recipientAccepted || recipientRejected || responseCode < 200 || responseCode >= 300) {
+    throw new Error("SMTP did not accept the test recipient.");
+  }
+
+  console.log("Test message accepted by SMTP.");
+} catch (error) {
+  const details = error && typeof error === "object"
+    ? error as { code?: unknown; responseCode?: unknown; command?: unknown }
+    : {};
+  const safeCode = typeof details.code === "string" && /^[A-Z0-9_]{1,32}$/.test(details.code)
+    ? details.code
+    : null;
+  const safeCommand = typeof details.command === "string" && /^[A-Z0-9_]{1,32}$/i.test(details.command)
+    ? details.command
+    : null;
+  console.error("Test message failed.", {
+    code: safeCode,
+    responseCode: typeof details.responseCode === "number" ? details.responseCode : null,
+    command: safeCommand,
+  });
+  process.exitCode = 1;
+} finally {
+  transport.close();
+}
